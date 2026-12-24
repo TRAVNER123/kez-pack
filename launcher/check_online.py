@@ -44,8 +44,7 @@ def check(name, ok): out.append(bool(ok)); print('да ' if ok else 'НЕТ', na
 
 def pack(key, build):
     f = {'junk.bin': os.urandom(1500000), 'build.txt': f'{key} {build}'.encode()}
-    if key in L.largo.PACKS: f[L.largo.MINE[L.largo.NAME]] = b'1'
-    else: f[L.inst.MINE[L.inst.NAME]] = b'1'
+    m = L.own(key) or L.inst; f[m.MINE[m.NAME]] = b'1'
     p = t / f'{key}.vpk'; L.inst.write_vpk(str(p), f); return p
 
 
@@ -95,6 +94,10 @@ check('вышел новый пак: «Доступно обновление»',
 w.choose('stock'); w.news.click(); check('кнопка ведёт к образу', w.key == 'sifu')
 again = L.Launcher(str(g)); check('после перезапуска устаревший пак узнан', again.now == ('sifu', False) and again.key == 'sifu'); again.timer.stop(); again.look.stop(); again.close(); L.NET.closed = False
 click(w, 'sifu', w.only); check('пак обновлён', w.now == ('sifu', True) and big.read_bytes() == src['sifu.vpk'].read_bytes() and not w.news.isVisible())
+ran.clear(); snow = big.with_name(L.yeti.NAME); click(w, 'yeti', w.play)
+check('Примал: скачан и поставлен рядом с Ларго и Кезом', w.now == ('yeti', True) and snow.read_bytes() == src['yeti.vpk'].read_bytes() and w.states == {'kez': ('yata', True), 'largo': ('sifu', True), 'beast': ('yeti', True)} and ran == [['-applaunch', '570']]); w.stop_waiting(); snap(w, 'yeti')
+src['yeti.vpk'] = pack('yeti', 2); release(src); look(w); check('Примал: вышел новый пак', w.news.text() == 'Доступно обновление: Снежный йети' and w.only.text() == 'Обновить')
+click(w, 'yeti', w.only); check('Примал: обновлён', w.now == ('yeti', True) and snow.read_bytes() == src['yeti.vpk'].read_bytes() and not w.news.isVisible())
 src['yata.vpk'] = pack('yata', 2); release(src); look(w); check('обновление Кеза', w.news.text() == 'Доступно обновление: Ятагарасу')
 
 before = dst.read_bytes(); n = json.loads((web / 'packs/catalog.json').read_text())['files']['yata.vpk']['name']; good = (web / 'packs' / n).read_bytes()
@@ -141,7 +144,8 @@ w.timer.stop(); w.look.stop(); L.NET.closed = False; L.NET.launcher = {}
 
 g = game('english'); w = L.Launcher(str(g)); w.show(); wait(lambda: False, .5); L.NET.launcher = {}; ran.clear(); click(w, 'panda', w.play); d = g / 'game/dota_dutch'
 check('английский клиент', w.now == ('panda', True) and (d / 'pak69_dir.vpk').exists() and ran == [['-applaunch', '570', '-language', 'dutch']]); w.stop_waiting()
-click(w, 'yata', w.only); click(w, 'panda', w.only); click(w, 'stock', w.only); check('всё убрано', w.states == {'kez': ('stock', True), 'largo': ('stock', True)} and not d.exists() or not list(d.glob('pak*')))
+click(w, 'yeti', w.only); check('английский клиент: йети со своими текстами', w.now == ('yeti', True) and (d / L.yeti.NAME).exists() and (d / L.yeti.TEXT).exists())
+click(w, 'yata', w.only); click(w, 'panda', w.only); click(w, 'yeti', w.only); click(w, 'stock', w.only); check('всё убрано', w.states == {'kez': ('stock', True), 'largo': ('stock', True), 'beast': ('stock', True)} and not list(d.glob('pak*')))
 L.NET.closed = True; w.timer.stop(); w.look.stop(); w.close()
 if os.name == 'nt':
     check('Windows: список программ читается', os.path.basename(sys.executable).lower() in L.inst.processes() and real_running() is False)

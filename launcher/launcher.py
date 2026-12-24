@@ -47,7 +47,7 @@ SETS = [
                         video=f'{ROOT}/largo/preview/largo.mp4')]),
     dict(name='Снежный йети', color='#3f9fd8', hero='beast',
          versions=[dict(key='yeti', name='Снежный йети', vpk=str(yeti.PACK),
-                        about='Примал бежит лавиной, топчет ледяные следы и бросает снежный ком. Надень на него набор The Abominable Snowbeast.',
+                        about='Примал бежит лавиной, топчет ледяные следы и швыряет глыбу льда. Надень на него набор The Abominable Snowbeast.',
                         video=f'{ROOT}/yeti/preview/yeti.mp4')]),
 ]
 VERSIONS = {v['key']: v for s in SETS for v in s['versions']}
@@ -610,7 +610,7 @@ class Launcher(QWidget):
         for s, x, y in self.heads:
             text(q, QRectF(x, y, 230, 24), s, 15, INK, True)
         for tile, (_, x, y, d) in zip(self.skills, self.skill_spots) if self.named else ():
-            text(q, QRectF(x, y + d + 4, 80, 32), tile.name, 12, DIM, False, Qt.TextFlag.TextWordWrap)
+            text(q, QRectF(x, y + d + 4, 80, 36), tile.name, 12, DIM, False, Qt.TextFlag.TextWordWrap)
         if not own(self.key) and len(self.set['versions']) > 1:
             text(q, QRectF(136, 236, 300, 24), 'Выбери версию', 14, c.lighter(120), True)
 
