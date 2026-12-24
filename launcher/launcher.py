@@ -173,7 +173,14 @@ def apply(game, pack, drop=False):
             m = own(pack.get('key'))
             hero = HEROES.get(pack.get('key'))
             if switch and switch.holds(game, hero):     # переключатель стоит: меняется и при запущенной Доте
-                switch.choose(game, hero, 'stock' if drop or 'vpk' not in pack else pack['key'])
+                key = 'stock' if drop or 'vpk' not in pack else pack['key']
+                try:
+                    switch.choose(game, hero, key)
+                except switch.Stale:
+                    if inst.running():
+                        raise
+                    switch.prepare(game)                # пак пересобрали: собираем переключатель под него заново
+                    switch.choose(game, hero, key)
                 return ''
             if 'vpk' in pack and not m and not os.path.isfile(pack['vpk']):
                 return f'Нет собранного пака: {pack["vpk"]}'
