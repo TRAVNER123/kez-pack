@@ -13,6 +13,7 @@ common = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(common)
 from vpkread import VPK
 
+WHO = 'Ларго'                                       # этим же кодом ставится Примал, см. yeti/src/yeti_install.py
 NAME, TEXT = 'pak68_dir.vpk','pak69_dir.vpk'
 MINE = {NAME:'particles/units/heroes/hero_largo/toad/stomp_foot.vpcf_c',
         TEXT:'largo_toad_english_text.txt'}
@@ -59,8 +60,8 @@ def movie(folder,data=b''):
             p.rmdir()
     return True
 
-def install(game,lang,version='largo'):
-    pack=PACKS[version]
+def install(game,lang,version=None):
+    pack=PACKS[version or next(iter(PACKS))]
     if not pack.is_file() or not owned(pack):
         raise SystemExit(f'Нет исправного архива {pack}')
     expected=pack.with_suffix('.vpk.sha256').read_text().split()[0]
@@ -110,13 +111,13 @@ def remove(game):
                 print('Удалён',p)
         movie(folder)
     if not count:
-        print('Архивов Ларго не найдено.')
+        print(f'Архивов {WHO} не найдено.')
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--game',type=Path,help='папка dota 2 beta')
     parser.add_argument('--remove',action='store_true')
-    parser.add_argument('--version',choices=PACKS,default='largo',help='largo — Жабий стиль, panda — Мастер бамбука, sifu — Школа панды')
+    parser.add_argument('--version',choices=PACKS,help='largo — Жабий стиль, panda — Мастер бамбука, sifu — Школа панды')
     args=parser.parse_args()
     found=args.game or common.find_game()
     if not found or not (Path(found)/'game/dota/pak01_dir.vpk').is_file():

@@ -1,4 +1,4 @@
-"""Выбор независимых паков Кеза и Ларго и запуск Dota 2 через Steam.
+"""Выбор независимых паков Кеза, Ларго и Примала и запуск Dota 2 через Steam.
 
 python3 launcher.py [--game "/путь/к/dota 2 beta"]
 Из этого же файла собирается KezLauncher.exe для Windows: он берёт паки с GitHub, см. online.py и publish.py."""
@@ -18,6 +18,8 @@ spec = importlib.util.spec_from_file_location('kez_install', f'{ROOT}/src/instal
 inst = importlib.util.module_from_spec(spec); spec.loader.exec_module(inst)
 spec = importlib.util.spec_from_file_location('largo_install', f'{ROOT}/largo/src/largo_install.py')
 largo = importlib.util.module_from_spec(spec); spec.loader.exec_module(largo)
+spec = importlib.util.spec_from_file_location('yeti_install', f'{ROOT}/yeti/src/yeti_install.py')
+yeti = importlib.util.module_from_spec(spec); spec.loader.exec_module(yeti); yeti = yeti.setup
 
 # Новый образ: добавь запись сюда, архив в SRC в shots.py и запусти shots.py, он снимет картинку img/<ключ>.jpg.
 # mark: папка внутри архива, по которой образ узнаётся, даже если стоит неизвестная сборка. Первая версия считается основной.
@@ -43,22 +45,41 @@ SETS = [
                         about='Ларго в киноварной куртке с лакированной лютней. При лечении вокруг цели кружат карпы.',
                         sub='Первая версия с лягушкой и мягкими эффектами',
                         video=f'{ROOT}/largo/preview/largo.mp4')]),
+    dict(name='Снежный йети', color='#3f9fd8', hero='beast',
+         versions=[dict(key='yeti', name='Снежный йети', vpk=str(yeti.PACK),
+                        about='Примал бежит лавиной, топчет ледяные следы и бросает снежный ком. Надень на него набор The Abominable Snowbeast.',
+                        video=f'{ROOT}/yeti/preview/yeti.mp4')]),
 ]
 VERSIONS = {v['key']: v for s in SETS for v in s['versions']}
 HEROES = {v['key']: s.get('hero', 'kez') for s in SETS for v in s['versions']}
+# У каждого героя, кроме Кеза, свой установщик и свой номер архива, поэтому паки друг другу не мешают
+OTHERS = dict(largo=largo, beast=yeti)
+WHO = dict(largo='Ларго', beast='Примала')
 # Названия иконок в том же порядке, что SKILLS в shots.py
 SKILLS = dict(
     kez=('Echo Slash', 'Grappling Claw', 'Kazurai Katana', 'Raptor Dance', 'Switch Discipline',
          'Falcon Rush', 'Talon Toss', 'Shodo Sai', "Raven's Veil", 'Switch Discipline', 'Switch Discipline'),
-    largo=('Цепкий язык', 'Топот', 'Квакающий гений', 'На бис', 'Рапсодия', 'Бой', 'Лечение', 'Скорость'))
-NET = online.start(ROOT, VERSIONS, largo.PACKS)
+    largo=('Цепкий язык', 'Топот', 'Квакающий гений', 'На бис', 'Рапсодия', 'Бой', 'Лечение', 'Скорость'),
+    beast=('Onslaught', 'Begin Onslaught', 'Trample', 'Uproar', 'Pulverize', 'Rock Throw',
+           'Uproar: пусто', 'Uproar: копится', 'Uproar: предел'))
+NET = online.start(ROOT, VERSIONS, {k: m.NAME for m in OTHERS.values() for k in m.PACKS})
+switch = None                                # «Беру Кеза»: образ виден только в твоих матчах (zamer/switch.py)
+if not NET and sys.platform.startswith('linux') and os.path.isfile(f'{ROOT}/zamer/switch.py'):
+    sys.path.insert(0, f'{ROOT}/zamer')
+    import switch
 if NET:                                      # паки, стойки и ролики скачиваются по требованию
     for k, v in VERSIONS.items():
         if 'vpk' in v:
             v['vpk'] = str(NET.path(f'{k}.vpk'))
         if 'video' in v:
             v['video'] = str(NET.path(f'{k}.mp4'))
-    largo.PACKS.update({k: NET.path(f'{k}.vpk') for k in largo.PACKS})
+    for m in OTHERS.values():
+        m.PACKS.update({k: NET.path(f'{k}.vpk') for k in m.PACKS})
+
+
+def own(key):
+    """Установщик героя, которому принадлежит образ. У Кеза None: его ставит общий install.py."""
+    return OTHERS.get(HEROES.get(key))
 
 
 def tree(path):
@@ -75,8 +96,12 @@ def installed(game):
     """(ключ стоящего пака, свежий ли он). Чужой архив на нашем месте: ('foreign', True)."""
     lang = inst.language(game)
     path = f'{game}/game/dota_{"dutch" if lang == "english" else lang}/{inst.NAME}'
+    if switch and switch.holds(game, 'kez'):
+        return switch.mine(game, 'kez'), True
     if not os.path.exists(path):
         return 'stock', True
+    if switch and os.path.exists(switch.Z.SAVED):
+        path = switch.Z.SAVED                # переключатель прежней версии: образ внутри виден по копии пака
     t = tree(path)
     if NET and t:
         st = os.stat(path); hit = NET.known(digest(path, (st.st_size, st.st_mtime_ns)))
@@ -96,70 +121,83 @@ def digest(path, stamp):
     return online.sha256(path)
 
 
-@lru_cache(maxsize=8)
-def largo_archive(path, stamp):
+@lru_cache(maxsize=16)
+def archive_hash(m, path, stamp):
     """Считываем содержимое только при смене файла, а не при каждом тике таймера."""
-    if not largo.owned(path):
+    if not m.owned(path):
         return None
     with path.open('rb') as f:
         return hashlib.file_digest(f, 'sha256').digest()
 
 
-def archive_id(path):
+def archive_id(m, path):
     st = path.lstat()
-    return largo_archive(path, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    return archive_hash(m, path, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
 
 
-def installed_largo(game):
+def installed_other(game, m):
+    """То же, что installed, для героя со своим установщиком m."""
     lang = inst.language(game)
     folder = Path(game) / 'game' / ('dota_dutch' if lang == 'english' else 'dota_' + lang)
-    path = folder / largo.NAME
+    path = folder / m.NAME
+    hero = next(h for h, x in OTHERS.items() if x is m)
+    if switch and switch.holds(game, hero):
+        return switch.shown(game, hero), True
     try:
-        if folder.is_symlink() or any(folder.glob('pak68_[0-9][0-9][0-9].vpk')):
+        if folder.is_symlink() or any(folder.glob(m.NAME[:6] + '[0-9][0-9][0-9].vpk')):
             return 'foreign', True
         if not os.path.lexists(path):
             return 'stock', True
-        current = archive_id(path)
+        current = archive_id(m, path)
         if not current:
             return 'foreign', True
-        key = next((k for k, pack in largo.PACKS.items() if pack.is_file() and current == archive_id(pack)), None)
+        key = next((k for k, pack in m.PACKS.items() if pack.is_file() and current == archive_id(m, pack)), None)
         fresh = key is not None
         if NET:
             key, fresh = NET.known(current.hex()) or (None, False)
         if not key:
             t = tree(path)
-            key = 'sifu' if b'hero_largo/sifu\0' in t else 'panda' if b'hero_largo/toad\0' in t and b'panda_stamp\0' in t else 'largo'
+            key = 'yeti' if m is yeti else 'sifu' if b'hero_largo/sifu\0' in t else 'panda' if b'hero_largo/toad\0' in t and b'panda_stamp\0' in t else 'largo'
         if lang == 'english':
-            text = folder / largo.TEXT
-            fresh = fresh and text.is_file() and bool(archive_id(text))
+            text = folder / m.TEXT
+            fresh = fresh and text.is_file() and bool(archive_id(m, text))
         return key, fresh
     except OSError:
         return 'foreign', True
 
 
-def apply(game, pack, remove_largo=False):
+def apply(game, pack, drop=False):
     """Ставит пак или убирает его. Возвращает текст ошибки, пустой при успехе."""
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            if pack.get('key') in largo.PACKS:
-                if remove_largo:
-                    largo.remove(Path(game))
+            m = own(pack.get('key'))
+            hero = HEROES.get(pack.get('key'))
+            if switch and switch.holds(game, hero):     # переключатель стоит: меняется и при запущенной Доте
+                switch.choose(game, hero, 'stock' if drop or 'vpk' not in pack else pack['key'])
+                return ''
+            if 'vpk' in pack and not m and not os.path.isfile(pack['vpk']):
+                return f'Нет собранного пака: {pack["vpk"]}'
+            keep = bool(switch and switch.standing())
+            if keep:
+                switch.off(game)                        # обычная установка идёт без переключателя
+            if m:
+                if drop:
+                    m.remove(Path(game))
                 else:
-                    largo.install(Path(game), inst.language(game), pack['key'])
+                    m.install(Path(game), inst.language(game), pack['key'])
             elif 'vpk' in pack:
-                if not os.path.isfile(pack['vpk']):
-                    return f'Нет собранного пака: {pack["vpk"]}'
                 inst.PACK = pack['vpk']; inst.install(game)
             else:
                 inst.remove(game)
+            if switch and (keep or not m and 'vpk' in pack):
+                switch.on(game)      # образ Кеза всегда стоит переключателем: потом его можно менять при запущенной Доте
     except (SystemExit, Exception) as e:
         return str(e) or type(e).__name__
     return ''
 
 
 W, H = 1120, 660                             # размер окна; при увеличении всё растёт пропорционально высоте или ширине
-FACE = QRectF(946, 77, 370, 370)            # голова на картинке 1760x1040
-LARGO_FACE = QRectF(1072, 84, 372, 372)
+FACES = dict(kez=QRectF(946, 77, 370, 370), largo=QRectF(1072, 84, 372, 372), beast=QRectF(1032, 306, 366, 366))   # голова на картинке 1760x1040
 LIVE, FPS = QRectF(820, 0, 940, 1040), 30    # где на картинке двигается герой; то же, что в shots.py
 INK, DIM, DARK = QColor('#f0ebe0'), QColor('#b3b7c0'), QColor('#101217')
 
@@ -208,7 +246,7 @@ class Pick(QAbstractButton):
     def face(self, q, r, radius):
         p = QPainterPath(); p.addRoundedRect(r, radius, radius)
         q.save(); q.setClipPath(p); q.setOpacity(1 if self.lit() else .55)
-        q.drawPixmap(r, self.pic, LARGO_FACE if self.key in largo.PACKS else FACE); q.restore()
+        q.drawPixmap(r, self.pic, FACES[HEROES[self.key]]); q.restore()
 
     def frame(self, q, r, radius):
         q.setBrush(Qt.BrushStyle.NoBrush)
@@ -247,6 +285,9 @@ def skill_layout(key):
     """Где на странице образа иконки: ([(номер, x, y, сторона)], [(заголовок, x, y)], подписывать ли)."""
     if HEROES[key] == 'largo':
         return [(i, 135 + i * 51 + (10 if i >= 5 else 0), 512, 44) for i in range(8)], [('Способности', 136, 480), ('Песни', 401, 480)], False
+    if HEROES[key] == 'beast':
+        return [(n, 136 + i * 85, y, 70) for y, row in ((294, (0, 1, 2, 4, 5)), (436, (3, 6, 7, 8))) for i, n in enumerate(row)], \
+            [('Способности', 136, 264), ('Ярость', 136, 406)], True
     if key in ('yata', 'yata_old'):          # под строками версий места на один ряд, смена оружия посередине
         return [(i, 136 + i * 43 + (i > 3) * 10 + (i > 4) * 10, 512, 40) for i in range(9)], [('Катана', 136, 480), ('Саи', 371, 480)], False
     return [(n, 136 + i * 85, y, 70) for y, row in ((294, (0, 1, 2, 3, 9)), (436, (5, 6, 7, 8, 10))) for i, n in enumerate(row)], \
@@ -353,10 +394,10 @@ class Launcher(QWidget):
         super().__init__()
         self.given, self.game = game, game
         self.busy = self.starting = self.loading = False; self.halt = online.Halt(); self.error = ''; self.clips = set()
-        self.setWindowTitle('Dota 2 · Кез и Ларго'); self.setWindowIcon(QIcon(f'{HERE}/img/kez-launcher.png')); self.k = 1.0
+        self.setWindowTitle('Dota 2 · Кез, Ларго и Примал'); self.setWindowIcon(QIcon(f'{HERE}/img/kez-launcher.png')); self.k = 1.0
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint); self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMinimumSize(W, H); self.resize(W, H); self.spots = []; self.grab_at = None
-        self.states = {'kez': ('', True), 'largo': ('', True)}
+        self.states = {h: ('', True) for h in ('kez', *OTHERS)}
         self.set = SETS[0]; self.key = 'stock'; self.art = self.before = art('stock'); self.mix = 1.0
         self.clip = idle('stock'); self.step = -1; self.live = self.live_before = None
         self.fade = QVariantAnimation(self); self.fade.setDuration(280); self.fade.setStartValue(0.0); self.fade.setEndValue(1.0)
@@ -365,7 +406,7 @@ class Launcher(QWidget):
         g = QButtonGroup(self); self.sets = []; self.rows = {}
         for i, x in enumerate(SETS):
             b = SetButton(self, x['versions'][0]['key'], x['color'], x['name']); b.setToolTip(x['name'])
-            y = 344 if x.get('hero') == 'largo' else 48 + i * 82
+            y = {'largo': 344, 'beast': 474}.get(x.get('hero'), 48 + i * 82)
             self.spot(b, 14, y, 72, 72); g.addButton(b); self.sets.append(b); b.clicked.connect(lambda _, x=x: self.choose_set(x))
             if len(x['versions']) > 1:
                 gv = QButtonGroup(self)
@@ -378,6 +419,8 @@ class Launcher(QWidget):
         self.strips = {k: QPixmap(f'{HERE}/img/{k}.skills.png') for k in VERSIONS}
         self.tiles = [SkillIcon(self) for _ in SKILLS['kez']]; self.skills = []; self.skill_spots = []; self.zoom = Zoom(self)
         self.status = QLabel(self); self.spot(self.status, 136, 586, 440, 48); self.status.setWordWrap(True)
+        self.take = QPushButton(self); self.take.setObjectName('take'); self.take.hide(); self.spot(self.take, 858, 498, 236, 66, True)
+        self.take.clicked.connect(self.take_kez)
         self.video = QPushButton('Ролик', self); self.only = QPushButton('Поставить', self); self.play = QPushButton('ИГРАТЬ', self)
         self.halt_b = QPushButton('Остановить', self); self.drop_b = QPushButton('Убрать', self); self.meter = Meter(self)
         self.halt_b.setToolTip('Скачанная часть останется, потом можно продолжить'); self.drop_b.setToolTip('Отменить загрузку и удалить скачанную часть')
@@ -408,8 +451,9 @@ class Launcher(QWidget):
         return self.states[HEROES[self.key]]
 
     def initial_key(self):
-        if self.states['largo'][0] in largo.PACKS:
-            return self.states['largo'][0]
+        for h in ('beast', 'largo'):
+            if self.states[h][0] in OTHERS[h].PACKS:
+                return self.states[h][0]
         kez = self.states['kez'][0]
         return kez if kez in VERSIONS else 'stock'
 
@@ -470,6 +514,10 @@ class Launcher(QWidget):
             QPushButton#play {{ background: {c.name()}; border-color: {c.name()}; font-size: {px(20)}; font-weight: bold; }}
             QPushButton#play:hover {{ background: {hot}; }} QPushButton#play:focus {{ border-color: #f0ebe0; }}
             QPushButton#play:disabled {{ background: {off}; border-color: {off}; color: #a29d95; }}
+            QPushButton#take {{ color: #14120c; background: #f2c14e; border: {px(2)} solid #fff0c2; font-size: {px(22)}; font-weight: bold; }}
+            QPushButton#take:hover {{ background: #ffd36b; }}
+            QPushButton#take[on="true"] {{ color: #ffffff; background: #2f9e5b; border-color: #a5f0c4; font-size: {px(17)}; }}
+            QPushButton#take:disabled {{ background: #5d5034; border-color: #5d5034; color: #a29d95; }}
             QPushButton#news {{ color: #101217; background: #e2b45c; border-color: #e2b45c; font-weight: bold; }}
             QPushButton#news:hover {{ background: #f0c777; }} QPushButton#news:disabled {{ background: #6d5a35; border-color: #6d5a35; }}
             QToolTip {{ color: #f0ebe0; background: #1d2027; border: 1px solid #454b57; }}''')
@@ -518,9 +566,9 @@ class Launcher(QWidget):
     def view(self, key):
         """Какая часть картинки 1760x1040 видна: масштаб и левый верхний угол."""
         w, h = self.width() / self.k, self.height() / self.k
-        # У Ларго гриф лютни близко к краю кадра. Сохраняем весь кадр при любом размере окна.
-        z = (max if key in largo.PACKS else min)(1760 / w, 1040 / h)
-        return z, (1760 - w * z) * (.7 if key in largo.PACKS else .5), (1040 - h * z) / 2
+        # У Ларго гриф лютни, у Примала лапа близко к краю кадра. Сохраняем весь кадр при любом размере окна.
+        z = (max if own(key) else min)(1760 / w, 1040 / h)
+        return z, (1760 - w * z) * (.7 if own(key) else .5), (1040 - h * z) / 2
 
     def scene(self, q, r, key, still, live):
         z, x, y = self.view(key)
@@ -549,13 +597,13 @@ class Launcher(QWidget):
         g = QLinearGradient(0, 0, w * .62, 0); g.setColorAt(0, QColor(16, 18, 23, 245)); g.setColorAt(1, QColor(16, 18, 23, 0)); q.fillRect(r, g)
         g = QLinearGradient(0, h - 190, 0, h); g.setColorAt(0, QColor(16, 18, 23, 0)); g.setColorAt(.6, QColor(16, 18, 23, 225)); g.setColorAt(1, QColor(16, 18, 23, 250)); q.fillRect(QRectF(0, h - 190, w, 190), g)
         q.fillRect(QRectF(0, 0, 100, h), QColor(12, 13, 17, 215))
-        for name, y in (('КЕЗ', 19), ('ЛАРГО', 315)):
+        for name, y in (('КЕЗ', 19), ('ЛАРГО', 315), ('ПРИМАЛ', 445)):
             text(q, QRectF(0, y, 100, 21), name, 12, DIM, True, Qt.AlignmentFlag.AlignCenter)
-        q.fillRect(QRectF(18, 301, 64, 1), QColor(255, 255, 255, 34))
-        is_largo = self.key in largo.PACKS
-        info = VERSIONS[self.key] if is_largo else self.set
+        for y in (301, 431):
+            q.fillRect(QRectF(18, y, 64, 1), QColor(255, 255, 255, 34))
+        info = VERSIONS[self.key] if own(self.key) else self.set
         c = QColor(self.accent); q.fillRect(QRectF(136, 62, 44, 3), c)
-        text(q, QRectF(192, 52, 200, 21), 'ЛАРГО' if is_largo else 'КЕЗ', 13, c.lighter(145), True)
+        text(q, QRectF(192, 52, 200, 21), {'largo': 'ЛАРГО', 'beast': 'ПРИМАЛ'}.get(HEROES[self.key], 'КЕЗ'), 13, c.lighter(145), True)
         f = QFont(q.font()); f.setFamilies(['Noto Serif', 'DejaVu Serif', 'Georgia', 'serif']); f.setPixelSize(40); f.setBold(True); q.save(); q.setFont(f); q.setPen(INK)
         top = QRect(136, 78, 430, 110); box = q.boundingRect(top, Qt.TextFlag.TextWordWrap, info['name']); q.drawText(top, Qt.TextFlag.TextWordWrap, info['name']); q.restore()
         text(q, QRectF(136, box.bottom() + 12, 410, 65), info['about'], 15, DIM, False, Qt.TextFlag.TextWordWrap)
@@ -563,7 +611,7 @@ class Launcher(QWidget):
             text(q, QRectF(x, y, 230, 24), s, 15, INK, True)
         for tile, (_, x, y, d) in zip(self.skills, self.skill_spots) if self.named else ():
             text(q, QRectF(x, y + d + 4, 80, 32), tile.name, 12, DIM, False, Qt.TextFlag.TextWordWrap)
-        if not is_largo and len(self.set['versions']) > 1:
+        if not own(self.key) and len(self.set['versions']) > 1:
             text(q, QRectF(136, 236, 300, 24), 'Выбери версию', 14, c.lighter(120), True)
 
     def refresh(self):
@@ -575,7 +623,8 @@ class Launcher(QWidget):
         found = ok(self.game)
         lost = not self.now[0]
         self.states['kez'] = installed(self.game) if found else ('', True)
-        self.states['largo'] = installed_largo(self.game) if found else ('', True)
+        for h, m in OTHERS.items():
+            self.states[h] = installed_other(self.game, m) if found else ('', True)
         if lost and found and not getattr(self, 'touched', True):
             return self.choose(self.initial_key(), False)     # диск с игрой мог подключиться позже окна
         self.playing = running = not self.given and inst.running()
@@ -598,16 +647,18 @@ class Launcher(QWidget):
         late = self.outdated()
         self.news.setVisible(bool(NET and (NET.newer() or late))); self.news.setEnabled(True)
         self.news.setText('Доступно обновление лаунчера' if NET and NET.newer() else f'Доступно обновление: {self.title(late)}' if late else '')
-        can_remove = key in largo.PACKS and ready
+        can_remove = bool(own(key)) and ready
         self.only.setText('Убрать пак' if can_remove else 'Убрать мод' if key == 'stock' else 'Продолжить' if part else 'Обновить' if self.now == (key, False) else 'Поставить')
         free = bool(found and not running and not self.starting)
         conflict = self.now[0] == 'foreign'
-        self.only.setEnabled(free and (not ready or can_remove) and not conflict and (not absent or can_remove))
-        self.play.setEnabled(free and not (key in largo.PACKS and conflict) and (not absent or ready))
+        held = bool(found and switch and switch.holds(self.game, HEROES[key]))
+        self.only.setEnabled((free or held and not self.starting) and (not ready or can_remove) and not conflict and (not absent or can_remove))
+        self.play.setEnabled(free and not (own(key) and conflict) and (not absent or ready))
         if not found:
             s = 'Дота не нашлась. Проверь, что диск с игрой подключён.'
         elif running:
-            s = 'Дота запущена. Закрой её, чтобы сменить образ.'
+            s = ('Дота запущена. Образ можно менять прямо сейчас, значки умений сменятся после перезапуска.' if held
+                 else 'Дота запущена. Закрой её, чтобы сменить образ.')
         elif self.starting:
             s = 'Запускаю Доту через Steam…'
         elif self.error:
@@ -620,36 +671,91 @@ class Launcher(QWidget):
             s = f'Загрузка остановлена: скачано {part / 1e6:.0f} из {NET.files[f"{key}.vpk"]["size"] / 1e6:.0f} МБ.'
         elif load and not ready:
             s = f'Доступно обновление этого образа, {load} МБ.' if self.now == (key, False) else f'«Играть» скачает образ, {load} МБ, поставит его и запустит Доту.'
-        elif key in largo.PACKS:
+        elif own(key):
+            who = WHO[HEROES[key]]
             if ready:
-                s = 'Пак Ларго установлен. Его можно убрать отдельно от Кеза.'
+                s = 'Пак стоит в игре. Надень на Примала набор The Abominable Snowbeast.' if key == 'yeti' else f'Пак {who} установлен. Его можно убрать отдельно от Кеза.'
             elif self.now == (key, False):
-                s = 'Доступно обновление этого образа. Пак Кеза сохранится.'
-            elif self.now[0] in largo.PACKS:
-                s = 'Сменится только образ Ларго. К прежней версии можно вернуться в любой момент.'
+                s = 'Доступно обновление этого образа. Остальные паки сохранятся.'
+            elif self.now[0] in own(key).PACKS:
+                s = f'Сменится только образ {who}. К прежней версии можно вернуться в любой момент.'
             else:
-                s = '«Играть» установит пак Ларго и запустит Доту. Выбор Кеза сохранится.'
+                s = f'«Играть» установит пак {who} и запустит Доту. Остальные паки сохранятся.'
         elif ready:
             s = 'Стоит в игре. Надень на Кеза стандартные предметы.' if 'vpk' in v else 'Кез в стандартном образе.'
         else:
             s = '«Играть» поставит этот образ и запустит Доту.' if 'vpk' in v else '«Играть» уберёт пак Кеза и запустит Доту.'
-        self.status.setText(s)
+        self.status.setText(self.refresh_take(found, running) or s)
+
+    def refresh_take(self, found, running):
+        """Кнопка «БЕРУ КЕЗА». Возвращает подсказку для окна, если переключатель стоит или она нужнее обычной."""
+        v = VERSIONS[self.key]
+        show = bool(switch and HEROES[self.key] == 'kez' and 'vpk' in v)
+        self.take.setVisible(show)
+        if not show:
+            return ''
+        stands = found and switch.active(self.game); same = stands and self.now == (self.key, True)
+        lit = bool(same and switch.is_on(self.game))
+        self.take.setText('КЕЗ ВЗЯТ\nнажми, чтобы вернуть' if lit else 'БЕРУ КЕЗА')
+        self.take.setProperty('on', 'true' if lit else 'false'); self.take.style().unpolish(self.take); self.take.style().polish(self.take)
+        self.take.setEnabled(bool(found and (stands or not running and not self.starting and self.now[0] != 'foreign')))
+        self.take.setToolTip('Нажми до того, как выбираешь Кеза. Без нажатия Кез в игре обычный.')
+        if self.error or not stands or running and not same:
+            return ''
+        return ('Твой образ включён. После матча сам вернётся обычный Кез.' if lit else
+                'Сейчас в игре обычный Кез. Берёшь его сам? Нажми «БЕРУ КЕЗА» до пика.')
+
+    def take_kez(self):
+        self.error = ''; self.refresh()
+        if self.busy or not self.take.isEnabled():
+            return
+        v, game = VERSIONS[self.key], self.game
+        if switch.active(game) and self.now == (self.key, True):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    if switch.is_on(game):
+                        switch.valve(game)
+                    else:
+                        switch.kez(game, listen=False); self.listen()
+            except (SystemExit, Exception) as e:
+                self.error = str(e) or type(e).__name__
+            return self.refresh()
+        self.lock('Готовлю переключатель…')                  # первый раз: при закрытой Доте
+
+        def job():
+            error = apply(game, v)
+            if not error:
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        switch.kez(game, listen=False)
+                    self.listen()
+                except (SystemExit, Exception) as e:
+                    error = str(e) or type(e).__name__
+            self.done.emit(error, False)
+        threading.Thread(target=job).start()
+
+    def listen(self):
+        """Отдельный процесс ждёт конца матча и возвращает обычного Кеза, даже если лаунчер закрыли."""
+        a = [f'{ROOT}/zamer/switch.py', 'wait'] + (['--game', self.given] if self.given else [])
+        QProcess.startDetached(sys.executable, a)
 
     def go(self, play):
-        remove_largo = not play and self.key in largo.PACKS and self.now == (self.key, True)
+        drop = not play and bool(own(self.key)) and self.now == (self.key, True)
         self.error = ''; self.refresh()          # Доту могли открыть после последней проверки
-        if self.busy or not self.play.isEnabled():
+        if self.busy or not (self.play if play else self.only).isEnabled():
             return
         v = VERSIONS[self.key]
-        if remove_largo and self.now != (self.key, True):
+        if drop and self.now != (self.key, True):
             return
-        if (self.now == (self.key, True) and not remove_largo) or (self.key == 'stock' and self.now[0] == 'foreign'):
+        bare = bool(switch and HEROES[self.key] == 'kez' and 'vpk' in v and not switch.active(self.game))    # пак без переключателя
+        ready = (self.now == (self.key, True) and not drop and not bare) or (self.key == 'stock' and self.now[0] == 'foreign')
+        if ready and not (play and switch):
             return self.finished('', play)
-        pack = 'vpk' in v and not remove_largo
-        self.lock('Ставлю…' if pack else 'Убираю мод…', f'{self.key}.vpk' if NET and pack else '')
-        threading.Thread(target=self.work, args=(v, remove_largo, play)).start()
+        pack = 'vpk' in v and not drop
+        self.lock('Готовлю образы…' if ready else 'Ставлю…' if pack else 'Убираю мод…', f'{self.key}.vpk' if NET and pack else '')
+        threading.Thread(target=self.work, args=(v, drop, play, ready)).start()
 
-    def work(self, v, remove_largo, play):
+    def work(self, v, drop, play, ready=False):
         error = ''
         if self.loading:
             name = f'{v["key"]}.vpk'; error = self.download(name); self.loading = False
@@ -657,7 +763,20 @@ class Launcher(QWidget):
                 return self.done.emit(self.halted(name, ''), False)
             if not error and not self.given and inst.running():
                 error = 'Образ скачан. Закрой Доту, чтобы его поставить.'
-        self.done.emit(error or apply(self.game, v, remove_largo), play)
+        error = error or ('' if ready else apply(self.game, v, drop))
+        if play and switch and not error:
+            error = self.prepare()
+        self.done.emit(error, play)
+
+    def prepare(self):
+        """Переключатели всех героев, чтобы из значка в игре образ менялся без перезапуска."""
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                keys = [k for k, _ in self.states.values()] + list(self.last.values())     # стоящие, поверх них выбранные
+                switch.prepare(self.game, {HEROES[k]: k for k in keys if k in VERSIONS and k != 'stock'})
+            return ''
+        except (SystemExit, Exception) as e:
+            return str(e) or type(e).__name__
 
     def download(self, name):
         try:
@@ -718,7 +837,7 @@ class Launcher(QWidget):
         return next((k for k, fresh in self.states.values() if NET and k in VERSIONS and not fresh and f'{k}.vpk' in NET.files), None)
 
     def title(self, key):
-        return VERSIONS[key]['name'] if key in largo.PACKS else next(x['name'] for x in SETS if any(v['key'] == key for v in x['versions']))
+        return VERSIONS[key]['name'] if own(key) else next(x['name'] for x in SETS if any(v['key'] == key for v in x['versions']))
 
     def take_news(self):
         if self.busy:
@@ -764,7 +883,7 @@ class Launcher(QWidget):
     def lock(self, s, load=''):
         """Закрывает кнопки на время работы. load: какой файл качается, его загрузку можно остановить."""
         self.busy = True; self.loading = bool(load) and not NET.have(load); self.halt = online.Halt()
-        for w in (*self.sets, *self.rows.values(), self.only, self.play, self.video, self.news):
+        for w in (*self.sets, *self.rows.values(), self.only, self.play, self.video, self.news, self.take):
             w.setEnabled(False)
         for w in (self.halt_b, self.drop_b):
             w.setVisible(self.loading); w.setEnabled(True)
@@ -780,9 +899,11 @@ class Launcher(QWidget):
         if play and not error:
             args = ['-applaunch', '570']
             if inst.language(self.game) == 'english' and (
-                    'vpk' in VERSIONS.get(installed(self.game)[0], {}) or installed_largo(self.game)[0] in largo.PACKS):
+                    'vpk' in VERSIONS.get(installed(self.game)[0], {}) or any(installed_other(self.game, m)[0] in m.PACKS for m in OTHERS.values())):
                 args += ['-language', 'dutch']   # английскому клиенту пак ложится в голландскую папку
             if QProcess.startDetached(inst.steam(), args)[0]:
+                if switch:                                  # значок поверх игры
+                    QProcess.startDetached(sys.executable, [f'{ROOT}/zamer/overlay.py'] + (['--game', self.given] if self.given else []))
                 self.starting = True; QTimer.singleShot(60000, self.stop_waiting)
             else:
                 self.error = 'Не получилось запустить Steam.'

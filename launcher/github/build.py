@@ -4,7 +4,7 @@ from pathlib import Path
 import PyInstaller.__main__
 
 R = Path(__file__).resolve().parents[2]
-DATA = ['src/install.py', 'src/vpkread.py', 'largo/src/largo_install.py', 'launcher/build.json',
+DATA = ['src/install.py', 'src/vpkread.py', 'largo/src/largo_install.py', 'yeti/src/yeti_install.py', 'launcher/build.json',
         *(p.relative_to(R).as_posix() for p in (R / 'launcher/img').iterdir() if p.suffix in ('.jpg', '.png'))]
 # установщики подключаются по пути, поэтому их модули перечислены явно
 HIDDEN = ('argparse', 'ctypes.wintypes', 'hashlib', 'importlib.util', 'shutil', 'tempfile', 'winreg', 'zlib', 'certifi')

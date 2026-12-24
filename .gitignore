@@ -5,6 +5,7 @@
 !/launcher/
 !/src/
 !/largo/
+!/yeti/
 /launcher/*
 !/launcher/launcher.py
 !/launcher/online.py
@@ -20,4 +21,8 @@
 !/largo/src/
 /largo/src/*
 !/largo/src/largo_install.py
+/yeti/*
+!/yeti/src/
+/yeti/src/*
+!/yeti/src/yeti_install.py
 __pycache__/

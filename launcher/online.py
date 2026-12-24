@@ -96,7 +96,7 @@ class Net:
     def path(self, name):
         key, ext = name.split('.', 1)
         if ext == 'vpk':                     # установщики узнают архив по имени, поэтому у каждого образа своя папка
-            return self.data / 'packs' / key / ('pak68_dir.vpk' if key in LARGO else 'pak66_dir.vpk')
+            return self.data / 'packs' / key / SLOTS.get(key, 'pak66_dir.vpk')
         return self.data / 'media' / name
 
     def saved(self, name):
@@ -243,11 +243,11 @@ def restart(exe):
     subprocess.Popen([exe], env={**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'}, close_fds=True)
 
 
-def start(root, keys, largo):
+def start(root, keys, slots):
     """Net для скачанной версии; None у лаунчера, который работает из папки с готовыми паками.
     KEZ_ONLINE подменяет адрес, это нужно проверкам."""
-    global KEYS, LARGO
-    KEYS, LARGO = tuple(keys), tuple(largo)
+    global KEYS, SLOTS
+    KEYS, SLOTS = tuple(keys), dict(slots)       # slots: имя архива у образов, которые ставятся не на место Кеза
     base, version = os.environ.get('KEZ_ONLINE'), 0
     if getattr(sys, 'frozen', False):
         try:
@@ -262,5 +262,5 @@ def start(root, keys, largo):
     return Net(base, version, home)
 
 
-KEYS = LARGO = ()
+KEYS, SLOTS = (), {}
 PAUSE = 1

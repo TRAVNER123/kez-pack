@@ -32,7 +32,7 @@ def sources():
                 r[name] = p
             elif p and not name.endswith('.mp4'):
                 sys.exit(f'Нет файла {p}')
-        if k in L.largo.PACKS and online.sha256(v['vpk']) != Path(v['vpk'] + '.sha256').read_text().split()[0]:
+        if L.own(k) and online.sha256(v['vpk']) != Path(v['vpk'] + '.sha256').read_text().split()[0]:
             sys.exit(f'Пак «{v["name"]}» не совпал со своей контрольной суммой, сборка не закончена?')
     return r
 
