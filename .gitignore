@@ -1,0 +1,23 @@
+# В репозитории только лаунчер. Паки и ролики лежат в релизах, исходники образов остаются дома.
+/*
+!/.github/
+!/.gitignore
+!/launcher/
+!/src/
+!/largo/
+/launcher/*
+!/launcher/launcher.py
+!/launcher/online.py
+!/launcher/publish.py
+!/launcher/check_online.py
+!/launcher/github/
+!/launcher/img/
+/launcher/img/*.idle.zip
+/src/*
+!/src/install.py
+!/src/vpkread.py
+/largo/*
+!/largo/src/
+/largo/src/*
+!/largo/src/largo_install.py
+__pycache__/

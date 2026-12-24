@@ -1,0 +1,46 @@
+name: Лаунчер для Windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: launcher
+jobs:
+  exe:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install PyQt6==6.10.2 PyQt6-Qt6==6.10.2 pyinstaller certifi pillow
+      - name: Проверка на макете игры
+        run: python launcher/check_online.py shots
+      - name: Сборка
+        run: |
+          python -c "import json,sys; json.dump(dict(repo=sys.argv[1], version=int(sys.argv[2])), open('launcher/build.json','w'))" "$GITHUB_REPOSITORY" "$GITHUB_RUN_NUMBER"
+          python launcher/github/build.py
+      - name: Запуск готового exe
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/KezLauncher.exe -ArgumentList '--selftest','shots/exe.png' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'exe завис' }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path shots/exe.png)) { throw "exe не запустился, код $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: shots
+          path: shots
+      - name: Выкладка
+        run: |
+          python -c "import hashlib,json,os,sys; p='dist/KezLauncher.exe'; json.dump(dict(version=int(sys.argv[1]), sha256=hashlib.sha256(open(p,'rb').read()).hexdigest(), size=os.path.getsize(p)), open('dist/launcher.json','w'))" "$GITHUB_RUN_NUMBER"
+          gh release view launcher >/dev/null 2>&1 || gh release create launcher --title "Лаунчер для Windows" --latest --notes "Скачай KezLauncher.exe и запусти. Дальше он обновляется сам."
+          gh release upload launcher dist/KezLauncher.exe --clobber
+          gh release upload launcher dist/launcher.json --clobber

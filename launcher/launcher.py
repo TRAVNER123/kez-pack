@@ -1,0 +1,713 @@
+"""Выбор независимых паков Кеза и Ларго и запуск Dota 2 через Steam.
+
+python3 launcher.py [--game "/путь/к/dota 2 beta"]
+Из этого же файла собирается KezLauncher.exe для Windows: он берёт паки с GitHub, см. online.py и publish.py."""
+import contextlib, hashlib, importlib.util, io, os, struct, sys, threading, time, zipfile
+from functools import lru_cache
+from pathlib import Path
+from PyQt6.QtCore import QEvent, QPointF, QProcess, QRect, QRectF, Qt, QTimer, QUrl, QVariantAnimation, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtWidgets import QAbstractButton, QApplication, QButtonGroup, QLabel, QPushButton, QWidget
+import online
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+if getattr(sys, 'frozen', False):               # внутри exe файлы лежат в тех же папках, что и в проекте
+    ROOT = sys._MEIPASS; HERE = f'{ROOT}/launcher'
+spec = importlib.util.spec_from_file_location('kez_install', f'{ROOT}/src/install.py')
+inst = importlib.util.module_from_spec(spec); spec.loader.exec_module(inst)
+spec = importlib.util.spec_from_file_location('largo_install', f'{ROOT}/largo/src/largo_install.py')
+largo = importlib.util.module_from_spec(spec); spec.loader.exec_module(largo)
+
+# Новый образ: добавь запись сюда, архив в SRC в shots.py и запусти shots.py, он снимет картинку img/<ключ>.jpg.
+# mark: папка внутри архива, по которой образ узнаётся, даже если стоит неизвестная сборка. Первая версия считается основной.
+SETS = [
+    dict(name='Стандартный Кез', color='#4d9fd6', about='Оригинальный образ Кеза. Выбор этого образа снимает только пак Кеза.',
+         versions=[dict(key='stock', name='Без модов')]),
+    dict(name='Ятагарасу', color='#d99a4a', about='Солнечный ворон: чёрные перья, бронза и тёмно-красная ткань.', mark=b'heroes/kez/yata\0',
+         versions=[dict(key='yata', name='Новая версия', sub='Спокойные эффекты, матовая бронза, простые перья', vpk=f'{ROOT}/dist/pak66_dir.vpk'),
+                   dict(key='yata_old', name='Старая версия', sub='Яркое золото, большой нимб, огненные печати', vpk=f'{ROOT}/dist/old/pak66_dir.vpk',
+                        video=f'{ROOT}/preview/yatagarasu.mp4')]),
+    dict(name='Последний росчерк Казурай', color='#d1553c', about='Журавль-каллиграф: катана пишет киноварью, саи пишут тушью.', mark=b'heroes/kez/crane\0',
+         versions=[dict(key='arcana', name='Аркана', vpk=f'{ROOT}/arcana/dist/pak66_dir.vpk', video=f'{ROOT}/arcana/preview/arcana.mp4')]),
+    dict(name='Образы Ларго', color='#39987e', hero='largo',
+         versions=[dict(key='sifu', name='Школа панды', color='#c8553d', vpk=str(largo.PACKS['sifu']),
+                        about='Ларго — мастер кунг-фу в капюшоне из меха панды, с бамбуковой лютней. Песни зовут огненного дракона, лотосы и облака.',
+                        sub='Новая модель, у каждой способности своя форма',
+                        video=f'{ROOT}/largo/sifu/preview/largo.mp4'),
+                   dict(key='panda', name='Мастер бамбука', color='#b47739', vpk=str(largo.PACKS['panda']),
+                        about='Старый мастер бьёт по струнам. По земле расходятся огненные, нефритовые и фиолетовые волны.',
+                        sub='Панда в броне, яркие печати и след медвежьей лапы',
+                        video=f'{ROOT}/largo/panda/preview/largo.mp4'),
+                   dict(key='largo', name='Жабий стиль', vpk=str(largo.PACK),
+                        about='Ларго в киноварной куртке с лакированной лютней. При лечении вокруг цели кружат карпы.',
+                        sub='Первая версия с лягушкой и мягкими эффектами',
+                        video=f'{ROOT}/largo/preview/largo.mp4')]),
+]
+VERSIONS = {v['key']: v for s in SETS for v in s['versions']}
+HEROES = {v['key']: s.get('hero', 'kez') for s in SETS for v in s['versions']}
+NET = online.start(ROOT, VERSIONS, largo.PACKS)
+if NET:                                      # паки, стойки и ролики скачиваются по требованию
+    for k, v in VERSIONS.items():
+        if 'vpk' in v:
+            v['vpk'] = str(NET.path(f'{k}.vpk'))
+        if 'video' in v:
+            v['video'] = str(NET.path(f'{k}.mp4'))
+    largo.PACKS.update({k: NET.path(f'{k}.vpk') for k in largo.PACKS})
+
+
+def tree(path):
+    """Каталог архива: имена и контрольные суммы всех файлов, без самих данных."""
+    try:
+        with open(path, 'rb') as f:
+            sig, ver, size = struct.unpack('<III', f.read(12))
+            return f.read(size + (16 if ver == 2 else 0)) if sig == 0x55AA1234 else b''
+    except (OSError, struct.error):
+        return b''
+
+
+def installed(game):
+    """(ключ стоящего пака, свежий ли он). Чужой архив на нашем месте: ('foreign', True)."""
+    lang = inst.language(game)
+    path = f'{game}/game/dota_{"dutch" if lang == "english" else lang}/{inst.NAME}'
+    if not os.path.exists(path):
+        return 'stock', True
+    t = tree(path)
+    if NET and t:
+        st = os.stat(path); hit = NET.known(digest(path, (st.st_size, st.st_mtime_ns)))
+        if hit and HEROES.get(hit[0]) == 'kez':
+            return hit
+    for v in () if NET else VERSIONS.values():
+        if HEROES[v['key']] == 'kez' and t and 'vpk' in v and t == tree(v['vpk']):
+            return v['key'], True
+    for x in reversed(SETS):
+        if x.get('mark') and x['mark'] in t:
+            return x['versions'][0]['key'], False
+    return 'foreign', True
+
+
+@lru_cache(maxsize=8)
+def digest(path, stamp):
+    return online.sha256(path)
+
+
+@lru_cache(maxsize=8)
+def largo_archive(path, stamp):
+    """Считываем содержимое только при смене файла, а не при каждом тике таймера."""
+    if not largo.owned(path):
+        return None
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').digest()
+
+
+def archive_id(path):
+    st = path.lstat()
+    return largo_archive(path, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+
+
+def installed_largo(game):
+    lang = inst.language(game)
+    folder = Path(game) / 'game' / ('dota_dutch' if lang == 'english' else 'dota_' + lang)
+    path = folder / largo.NAME
+    try:
+        if folder.is_symlink() or any(folder.glob('pak68_[0-9][0-9][0-9].vpk')):
+            return 'foreign', True
+        if not os.path.lexists(path):
+            return 'stock', True
+        current = archive_id(path)
+        if not current:
+            return 'foreign', True
+        key = next((k for k, pack in largo.PACKS.items() if pack.is_file() and current == archive_id(pack)), None)
+        fresh = key is not None
+        if NET:
+            key, fresh = NET.known(current.hex()) or (None, False)
+        if not key:
+            t = tree(path)
+            key = 'sifu' if b'hero_largo/sifu\0' in t else 'panda' if b'hero_largo/toad\0' in t and b'panda_stamp\0' in t else 'largo'
+        if lang == 'english':
+            text = folder / largo.TEXT
+            fresh = fresh and text.is_file() and bool(archive_id(text))
+        return key, fresh
+    except OSError:
+        return 'foreign', True
+
+
+def apply(game, pack, remove_largo=False):
+    """Ставит пак или убирает его. Возвращает текст ошибки, пустой при успехе."""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            if pack.get('key') in largo.PACKS:
+                if remove_largo:
+                    largo.remove(Path(game))
+                else:
+                    largo.install(Path(game), inst.language(game), pack['key'])
+            elif 'vpk' in pack:
+                if not os.path.isfile(pack['vpk']):
+                    return f'Нет собранного пака: {pack["vpk"]}'
+                inst.PACK = pack['vpk']; inst.install(game)
+            else:
+                inst.remove(game)
+    except (SystemExit, Exception) as e:
+        return str(e) or type(e).__name__
+    return ''
+
+
+W, H = 1120, 660                             # размер окна; при увеличении всё растёт пропорционально высоте или ширине
+FACE = QRectF(950, 80, 440, 440)            # голова на картинке 1760x1040
+LARGO_FACE = QRectF(1072, 84, 372, 372)
+LIVE, FPS = QRectF(820, 0, 940, 1040), 30    # где на картинке двигается герой; то же, что в shots.py
+INK, DIM, DARK = QColor('#f0ebe0'), QColor('#b3b7c0'), QColor('#101217')
+
+
+def art(key):
+    return QPixmap(f'{HERE}/img/{key}.jpg')
+
+
+def idle(key):
+    """Сжатые кадры стойки; распаковываются по одному. Нет архива: картинка просто стоит."""
+    try:
+        with zipfile.ZipFile(NET.path(f'{key}.idle.zip') if NET else f'{HERE}/img/{key}.idle.zip') as z:
+            return [z.read(n) for n in sorted(z.namelist())]
+    except (OSError, zipfile.BadZipFile):
+        return []
+
+
+def smooth(w):
+    """Кисть в координатах макета 1120x660 и размер виджета в них же."""
+    q = QPainter(w); q.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    k = w.window().k; q.scale(k, k); return q, QRectF(0, 0, w.width() / k, w.height() / k)
+
+
+def text(q, rect, s, size, color=INK, bold=False, flags=Qt.AlignmentFlag.AlignVCenter):
+    f = QFont(q.font()); f.setPixelSize(size); f.setBold(bold); q.setFont(f); q.setPen(color); q.drawText(rect, flags, s)
+
+
+class Pick(QAbstractButton):
+    """Общее для значка образа и строки версии: картинка, обводка выбранного, отметка стоящего."""
+    def __init__(self, parent, key, color, label):
+        super().__init__(parent)
+        self.key, self.color, self.note = key, QColor(color), ''
+        self.setText(label); self.setCheckable(True); self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover); self.set_art(key)
+
+    def set_art(self, key):
+        self.key = key; self.pic = art(key); self.update()
+
+    def set_note(self, note):
+        if note != self.note:
+            self.note = note; self.update()
+
+    def lit(self):
+        return self.isChecked() or self.underMouse()
+
+    def face(self, q, r, radius):
+        p = QPainterPath(); p.addRoundedRect(r, radius, radius)
+        q.save(); q.setClipPath(p); q.setOpacity(1 if self.lit() else .55)
+        q.drawPixmap(r, self.pic, LARGO_FACE if self.key in largo.PACKS else FACE); q.restore()
+
+    def frame(self, q, r, radius):
+        q.setBrush(Qt.BrushStyle.NoBrush)
+        q.setPen(QPen(self.color if self.isChecked() else QColor(255, 255, 255, 70 if self.underMouse() else 30), 2 if self.isChecked() else 1))
+        q.drawRoundedRect(r, radius, radius)
+        if self.hasFocus():
+            q.setPen(QPen(INK, 1, Qt.PenStyle.DotLine)); q.drawRoundedRect(r.adjusted(3, 3, -3, -3), radius - 2, radius - 2)
+
+
+class SetButton(Pick):
+    def paintEvent(self, _):
+        q, r = smooth(self); r = r.adjusted(4, 4, -4, -4)
+        self.face(q, r, 10); self.frame(q, r, 10)
+        if self.note:
+            q.setPen(QPen(DARK, 3)); q.setBrush(QColor('#8fc26a')); q.drawEllipse(QPointF(r.right() - 3, r.top() + 3), 7, 7)
+
+
+class VersionRow(Pick):
+    def __init__(self, parent, version, color):
+        super().__init__(parent, version['key'], color, version['name'])
+        self.sub = version.get('sub', ''); self.setAccessibleDescription(self.sub)
+
+    def paintEvent(self, _):
+        q, r = smooth(self); r = r.adjusted(1.5, 1.5, -1.5, -1.5); p = QPainterPath(); p.addRoundedRect(r, 9, 9)
+        q.fillPath(p, QColor(30, 33, 41, 235 if self.lit() else 170))
+        self.face(q, QRectF(r.x() + 7, r.y() + 7, r.height() - 14, r.height() - 14), 6)
+        x = r.x() + r.height() + 6; w = r.right() - x - 12; t = r.y() + (14 if r.height() > 80 else 8)
+        text(q, QRectF(x, t, w, 22), self.text(), 16, INK, True)
+        if self.note:
+            text(q, QRectF(x, t, w, 22), self.note, 12, QColor('#a5d383'), True, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        text(q, QRectF(x, t + 26, w, 40), self.sub, 13, DIM, False, Qt.TextFlag.TextWordWrap)
+        self.frame(q, r, 9)
+
+
+class SkillIcon(QWidget):
+    """Миниатюра из пака с названием способности при наведении."""
+    def __init__(self, parent, image, name):
+        super().__init__(parent)
+        self.image = image
+        self.setToolTip(name)
+        self.setAccessibleName(name)
+
+    def paintEvent(self, _):
+        q, r = smooth(self)
+        r = r.adjusted(1, 1, -1, -1)
+        path = QPainterPath()
+        path.addRoundedRect(r, 7, 7)
+        q.setClipPath(path)
+        q.drawPixmap(r, self.image, QRectF(self.image.rect()))
+        q.setClipping(False)
+        q.setPen(QPen(QColor(246, 219, 167, 108), 1))
+        q.drawPath(path)
+
+
+class WindowButton(QAbstractButton):
+    """Свернуть, развернуть, закрыть."""
+    def __init__(self, parent, kind, label):
+        super().__init__(parent)
+        self.kind = kind; self.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.setToolTip(label); self.setAccessibleName(label); self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def paintEvent(self, _):
+        q, r = smooth(self); hot = self.underMouse()
+        if hot:
+            q.setPen(Qt.PenStyle.NoPen); q.setBrush(QColor('#c0392b') if hot and self.kind == 'close' else QColor(255, 255, 255, 38)); q.drawRoundedRect(r, 7, 7)
+        q.setBrush(Qt.BrushStyle.NoBrush); q.setPen(QPen(INK if hot else DIM, 1.6, cap=Qt.PenCapStyle.RoundCap)); c = r.center(); x, y = c.x(), c.y()
+        if self.kind == 'close':
+            q.drawLine(QPointF(x - 5, y - 5), QPointF(x + 5, y + 5)); q.drawLine(QPointF(x - 5, y + 5), QPointF(x + 5, y - 5))
+        elif self.kind == 'min':
+            q.drawLine(QPointF(x - 5, y), QPointF(x + 5, y))
+        elif self.window().big():
+            q.drawRect(QRectF(x - 5, y - 2, 7, 7)); q.drawPolyline([QPointF(x - 2, y - 5), QPointF(x + 5, y - 5), QPointF(x + 5, y + 2)])
+        else:
+            q.drawRect(QRectF(x - 5, y - 5, 10, 10))
+
+
+class Launcher(QWidget):
+    done = pyqtSignal(str, bool)
+    progress = pyqtSignal(int, int)          # скачано, всего
+    clip_ready = pyqtSignal(str)
+    video_ready = pyqtSignal(str)
+    checked = pyqtSignal()
+    updated = pyqtSignal(str, str)           # новый exe, ошибка
+
+    def __init__(self, game=None):
+        super().__init__()
+        self.given, self.game = game, game
+        self.busy = self.starting = self.loading = False; self.error = ''; self.clips = set()
+        self.setWindowTitle('Dota 2 · Кез и Ларго'); self.setWindowIcon(QIcon(f'{HERE}/img/kez-launcher.png')); self.k = 1.0
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint); self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setMinimumSize(W, H); self.resize(W, H); self.spots = []; self.grab_at = None
+        self.states = {'kez': ('', True), 'largo': ('', True)}
+        self.set = SETS[0]; self.key = 'stock'; self.art = self.before = art('stock'); self.mix = 1.0
+        self.clip = idle('stock'); self.step = -1; self.live = self.live_before = None
+        self.fade = QVariantAnimation(self); self.fade.setDuration(280); self.fade.setStartValue(0.0); self.fade.setEndValue(1.0)
+        self.fade.valueChanged.connect(self.blend)
+        self.last = {}                       # какую версию выбирали у каждого образа
+        g = QButtonGroup(self); self.sets = []; self.rows = {}
+        for i, x in enumerate(SETS):
+            b = SetButton(self, x['versions'][0]['key'], x['color'], x['name']); b.setToolTip(x['name'])
+            y = 344 if x.get('hero') == 'largo' else 48 + i * 82
+            self.spot(b, 14, y, 72, 72); g.addButton(b); self.sets.append(b); b.clicked.connect(lambda _, x=x: self.choose_set(x))
+            if len(x['versions']) > 1:
+                gv = QButtonGroup(self)
+                for j, v in enumerate(x['versions']):
+                    row = VersionRow(self, v, v.get('color', x['color']))
+                    y = 229 if x.get('hero') == 'largo' else 268
+                    step = 84 if len(x['versions']) > 2 else 104
+                    self.spot(row, 136, y + j * step, 410, step - (8 if step < 104 else 10)); gv.addButton(row); self.rows[v['key']] = row
+                    row.clicked.connect(lambda _, k=v['key']: self.choose(k))
+        self.skills = []
+        self.strips = {k: QPixmap(f'{HERE}/img/{k}.skills.png') for k in largo.PACKS}
+        for i, name in enumerate(('Цепкий язык', 'Топот', 'Квакающий гений', 'На бис', 'Рапсодия',
+                                  'Бой', 'Лечение', 'Скорость')):
+            tile = SkillIcon(self, QPixmap(), name)
+            self.spot(tile, 135 + i * 51 + (10 if i >= 5 else 0), 512, 44, 44)
+            self.skills.append(tile)
+        self.status = QLabel(self); self.spot(self.status, 136, 586, 440, 48); self.status.setWordWrap(True)
+        self.video = QPushButton('Ролик', self); self.only = QPushButton('Поставить', self); self.play = QPushButton('ИГРАТЬ', self)
+        self.play.setObjectName('play'); self.play.setDefault(True)
+        self.spot(self.video, 590, 588, 100, 44, True); self.spot(self.only, 702, 588, 142, 44, True); self.spot(self.play, 858, 578, 236, 60, True)
+        self.bar = [WindowButton(self, *a) for a in (('min', 'Свернуть'), ('max', 'Развернуть'), ('close', 'Закрыть'))]
+        for i, (b, f) in enumerate(zip(self.bar, (self.showMinimized, self.toggle_big, self.close))):
+            self.spot(b, W - 124 + i * 38, 12, 34, 30, True); b.clicked.connect(f)
+        self.news = QPushButton(self); self.news.setObjectName('news'); self.news.hide(); self.spot(self.news, W - 514, 12, 380, 30, True)
+        self.news.clicked.connect(self.take_news); self.video.clicked.connect(self.show_video)
+        self.progress.connect(self.show_progress); self.clip_ready.connect(self.show_clip); self.checked.connect(self.refresh)
+        self.video_ready.connect(lambda e: (self.finished(e, False), e or self.open_video())); self.updated.connect(self.relaunch)
+        self.only.clicked.connect(lambda: self.go(False)); self.play.clicked.connect(lambda: self.go(True))
+        self.done.connect(self.finished)
+        self.refresh()
+        self.choose(self.initial_key(), False); self.touched = False
+        self.play.setFocus()
+        self.arrange(); self.breathe()
+        self.breath = QTimer(self); self.breath.setTimerType(Qt.TimerType.PreciseTimer); self.breath.timeout.connect(self.breathe); self.breath.start(1000 // FPS // 2)
+        self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.timeout.connect(self.rest); self.timer.start(2000)
+        if NET:
+            self.look = QTimer(self); self.look.timeout.connect(self.look_online); self.look.start(30 * 60 * 1000); self.look_online()
+
+    @property
+    def now(self):
+        return self.states[HEROES[self.key]]
+
+    def initial_key(self):
+        if self.states['largo'][0] in largo.PACKS:
+            return self.states['largo'][0]
+        kez = self.states['kez'][0]
+        return kez if kez in VERSIONS else 'stock'
+
+    def spot(self, w, x, y, dx, dy, right=False):
+        """Место виджета в макете; right: держаться правого края."""
+        self.spots.append((w, x, y, dx, dy, right))
+
+    def arrange(self):
+        self.k = k = min(self.width() / W, self.height() / H); ex, ey = self.width() / k - W, self.height() / k - H
+        for w, x, y, dx, dy, right in self.spots:
+            x += ex if right else 0; y += ey if y > H / 2 + 200 else 0      # нижний ряд держится нижнего края
+            w.setGeometry(round(x * k), round(y * k), round(dx * k), round(dy * k))
+        self.style(self.accent); self.update()
+
+    @property
+    def accent(self):
+        return VERSIONS[self.key].get('color', self.set['color'])
+
+    def resizeEvent(self, _):
+        self.arrange()
+
+    def big(self):
+        return self.isMaximized() or self.isFullScreen()
+
+    def toggle_big(self):
+        self.showNormal() if self.big() else self.showMaximized()
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.Type.WindowStateChange:
+            self.bar[1].setToolTip('Вернуть размер' if self.big() else 'Развернуть'); self.update(); self.bar[1].update()
+
+    # своей полоски у окна нет, поэтому двигать его можно за любое пустое место
+    def mousePressEvent(self, e):
+        self.grab_at = e.position() if e.button() == Qt.MouseButton.LeftButton else None
+
+    def mouseMoveEvent(self, e):
+        if self.grab_at is not None and (e.position() - self.grab_at).manhattanLength() > 6:
+            self.grab_at = None; self.windowHandle().startSystemMove()
+
+    def mouseReleaseEvent(self, e):
+        self.grab_at = None
+
+    def mouseDoubleClickEvent(self, e):
+        self.grab_at = None
+        if e.button() == Qt.MouseButton.LeftButton and e.position().y() < 60 * self.k:
+            self.toggle_big()
+
+    def style(self, color):
+        c = QColor(color).darker(125); px = lambda n: f'{round(n * self.k)}px'; hot, off = c.lighter(115).name(), c.darker(230).name()
+        self.setStyleSheet(f'''
+            QLabel {{ color: #d5d7dc; font-size: {px(14)}; }}
+            QPushButton {{ color: #f0ebe0; background: rgba(38,42,51,220); border: 1px solid #454b57; border-radius: {px(8)}; font-size: {px(14)}; }}
+            QPushButton:hover {{ background: #353b47; }} QPushButton:focus {{ border-color: #f0ebe0; }}
+            QPushButton:disabled {{ color: #7b808a; background: rgba(29,32,39,200); border-color: #2d313a; }}
+            QPushButton#play {{ background: {c.name()}; border-color: {c.name()}; font-size: {px(20)}; font-weight: bold; }}
+            QPushButton#play:hover {{ background: {hot}; }} QPushButton#play:focus {{ border-color: #f0ebe0; }}
+            QPushButton#play:disabled {{ background: {off}; border-color: {off}; color: #a29d95; }}
+            QPushButton#news {{ color: #101217; background: #e2b45c; border-color: #e2b45c; font-weight: bold; }}
+            QPushButton#news:hover {{ background: #f0c777; }} QPushButton#news:disabled {{ background: #6d5a35; border-color: #6d5a35; }}
+            QToolTip {{ color: #f0ebe0; background: #1d2027; border: 1px solid #454b57; }}''')
+
+    def choose_set(self, x):
+        keys = [v['key'] for v in x['versions']]
+        active = self.states[HEROES[keys[0]]][0]
+        self.choose(self.last.get(x['name']) or (active if active in keys else keys[0]))
+
+    def choose(self, key, animate=True):
+        """Выбрать версию: большая картинка и значок образа слева показывают именно её."""
+        self.error = ''; self.touched = True
+        self.set = next(x for x in SETS if any(v['key'] == key for v in x['versions'])); self.last[self.set['name']] = key
+        b = self.sets[SETS.index(self.set)]; b.setChecked(True); b.set_art(key)
+        if key in self.rows:
+            self.rows[key].setChecked(True)
+        for k, row in self.rows.items():
+            row.setVisible(any(v['key'] == k for v in self.set['versions']))
+        for i, tile in enumerate(self.skills):
+            if key in self.strips:
+                tile.image = self.strips[key].copy(i * 128, 0, 128, 128)
+                tile.update()
+            tile.setVisible(key in self.strips)
+        if key != self.key:
+            self.before_key = self.key
+            self.before, self.art, self.key = self.art, art(key), key
+            self.live_before, self.clip, self.step = self.live, idle(key), -1; self.live = None; self.breathe()
+            self.want_clip(key); self.fade.stop()
+            self.fade.start() if animate else self.blend(1.0)
+        self.style(self.accent); self.update(); self.refresh()
+
+    def breathe(self):
+        """Следующий кадр стойки по часам, поэтому темп верный и при пропуске кадров."""
+        i = int(time.monotonic() * FPS) % len(self.clip) if self.clip else -1
+        if i != self.step:
+            self.step = i; self.live = QImage.fromData(self.clip[i], 'JPG')
+            z, sx, sy = self.view(self.key); self.update(QRectF((LIVE.x() - sx) / z * self.k, 0, LIVE.width() / z * self.k, self.height()).toAlignedRect())
+
+    def rest(self):
+        """Не дышать, когда окна не видно или идёт игра: там процессор нужнее."""
+        h = self.windowHandle(); on = not (self.playing or self.isMinimized() or (h and self.isVisible() and not h.isExposed()))
+        if on != self.breath.isActive():
+            self.breath.start() if on else self.breath.stop()
+
+    def view(self, key):
+        """Какая часть картинки 1760x1040 видна: масштаб и левый верхний угол."""
+        w, h = self.width() / self.k, self.height() / self.k
+        # У Ларго гриф лютни близко к краю кадра. Сохраняем весь кадр при любом размере окна.
+        z = (max if key in largo.PACKS else min)(1760 / w, 1040 / h)
+        return z, (1760 - w * z) * (.7 if key in largo.PACKS else .5), (1040 - h * z) / 2
+
+    def scene(self, q, r, key, still, live):
+        z, x, y = self.view(key)
+        frame = QRectF(-x / z, -y / z, 1760 / z, 1040 / z)
+        # Продолжаем фон с краёв кадра на свободное место в окне.
+        if x < -0.01:
+            q.drawPixmap(QRectF(0, 0, frame.left(), r.height()), still, QRectF(0, 0, 1, 1040))
+            q.drawPixmap(QRectF(frame.right(), 0, r.width() - frame.right(), r.height()), still, QRectF(1759, 0, 1, 1040))
+        if y < -0.01:
+            q.drawPixmap(QRectF(0, 0, r.width(), frame.top()), still, QRectF(0, 0, 1760, 1))
+            q.drawPixmap(QRectF(0, frame.bottom(), r.width(), r.height() - frame.bottom()), still, QRectF(0, 1039, 1760, 1))
+        q.drawPixmap(frame, still, QRectF(still.rect()))
+        if live:
+            q.drawImage(QRectF((LIVE.x() - x) / z, (LIVE.y() - y) / z, LIVE.width() / z, LIVE.height() / z), live)
+
+    def blend(self, v):
+        self.mix = v; self.update()
+
+    def paintEvent(self, _):
+        q, r = smooth(self); w, h = r.width(), r.height()
+        if not self.big():
+            p = QPainterPath(); p.addRoundedRect(r, 12, 12); q.setClipPath(p)
+        if self.mix < 1:
+            self.scene(q, r, self.before_key, self.before, self.live_before)
+        q.setOpacity(self.mix); self.scene(q, r, self.key, self.art, self.live); q.setOpacity(1)
+        g = QLinearGradient(0, 0, w * .62, 0); g.setColorAt(0, QColor(16, 18, 23, 245)); g.setColorAt(1, QColor(16, 18, 23, 0)); q.fillRect(r, g)
+        g = QLinearGradient(0, h - 190, 0, h); g.setColorAt(0, QColor(16, 18, 23, 0)); g.setColorAt(.6, QColor(16, 18, 23, 225)); g.setColorAt(1, QColor(16, 18, 23, 250)); q.fillRect(QRectF(0, h - 190, w, 190), g)
+        q.fillRect(QRectF(0, 0, 100, h), QColor(12, 13, 17, 215))
+        for name, y in (('КЕЗ', 19), ('ЛАРГО', 315)):
+            text(q, QRectF(0, y, 100, 21), name, 12, DIM, True, Qt.AlignmentFlag.AlignCenter)
+        q.fillRect(QRectF(18, 301, 64, 1), QColor(255, 255, 255, 34))
+        is_largo = self.key in largo.PACKS
+        info = VERSIONS[self.key] if is_largo else self.set
+        c = QColor(self.accent); q.fillRect(QRectF(136, 62, 44, 3), c)
+        text(q, QRectF(192, 52, 200, 21), 'ЛАРГО' if is_largo else 'КЕЗ', 13, c.lighter(145), True)
+        f = QFont(q.font()); f.setFamilies(['Noto Serif', 'DejaVu Serif', 'Georgia', 'serif']); f.setPixelSize(40); f.setBold(True); q.save(); q.setFont(f); q.setPen(INK)
+        top = QRect(136, 78, 430, 110); box = q.boundingRect(top, Qt.TextFlag.TextWordWrap, info['name']); q.drawText(top, Qt.TextFlag.TextWordWrap, info['name']); q.restore()
+        text(q, QRectF(136, box.bottom() + 12, 410, 65), info['about'], 15, DIM, False, Qt.TextFlag.TextWordWrap)
+        if is_largo:
+            text(q, QRectF(136, 480, 230, 24), 'Способности', 15, INK, True)
+            text(q, QRectF(401, 480, 150, 24), 'Песни', 15, INK, True)
+        elif len(self.set['versions']) > 1:
+            text(q, QRectF(136, 236, 300, 24), 'Выбери версию', 14, c.lighter(120), True)
+
+    def refresh(self):
+        if self.busy:
+            return
+        ok = lambda g: g and os.path.isfile(f'{g}/game/dota/pak01_dir.vpk')
+        if not ok(self.game):
+            self.game = self.given or inst.find_game()
+        found = ok(self.game)
+        lost = not self.now[0]
+        self.states['kez'] = installed(self.game) if found else ('', True)
+        self.states['largo'] = installed_largo(self.game) if found else ('', True)
+        if lost and found and not getattr(self, 'touched', True):
+            return self.choose(self.initial_key(), False)     # диск с игрой мог подключиться позже окна
+        self.playing = running = not self.given and inst.running()
+        if running:
+            self.starting = False
+        for b, x in zip(self.sets, SETS):
+            current = self.states[x.get('hero', 'kez')][0]
+            b.set_note('стоит' if any(v['key'] == current for v in x['versions']) else '')
+        for k, row in self.rows.items():
+            current, fresh = self.states[HEROES[k]]
+            row.set_note('' if k != current else 'Стоит сейчас' if fresh else 'Есть обновление' if NET else 'Стоит другая сборка')
+        v, key = VERSIONS[self.key], self.key; ready = self.now == (key, True)
+        self.video.setVisible(os.path.isfile(v.get('video', '')) or bool(NET and 'video' in v and NET.available(f'{key}.mp4'))); self.video.setEnabled(True)
+        absent = bool(NET and 'vpk' in v and not NET.available(f'{key}.vpk'))
+        load = NET.size(f'{key}.vpk') if NET and 'vpk' in v else 0
+        late = self.outdated()
+        self.news.setVisible(bool(NET and (NET.newer() or late))); self.news.setEnabled(True)
+        self.news.setText('Доступно обновление лаунчера' if NET and NET.newer() else f'Доступно обновление: {self.title(late)}' if late else '')
+        can_remove = key in largo.PACKS and ready
+        self.only.setText('Убрать пак' if can_remove else 'Убрать мод' if key == 'stock' else 'Обновить' if self.now == (key, False) else 'Поставить')
+        free = bool(found and not running and not self.starting)
+        conflict = self.now[0] == 'foreign'
+        self.only.setEnabled(free and (not ready or can_remove) and not conflict and (not absent or can_remove))
+        self.play.setEnabled(free and not (key in largo.PACKS and conflict) and (not absent or ready))
+        if not found:
+            s = 'Дота не нашлась. Проверь, что диск с игрой подключён.'
+        elif running:
+            s = 'Дота запущена. Закрой её, чтобы сменить образ.'
+        elif self.starting:
+            s = 'Запускаю Доту через Steam…'
+        elif self.error:
+            s = self.error
+        elif self.now[0] == 'foreign':
+            s = 'На месте пака лежит чужой мод. Я его не трогаю.'
+        elif absent and not ready:
+            s = 'Этого образа пока нет на GitHub.' if NET.reached else 'Нет связи с GitHub. Проверь интернет.'
+        elif load and not ready:
+            s = f'Доступно обновление этого образа, {load} МБ.' if self.now == (key, False) else f'«Играть» скачает образ, {load} МБ, поставит его и запустит Доту.'
+        elif key in largo.PACKS:
+            if ready:
+                s = 'Пак Ларго установлен. Его можно убрать отдельно от Кеза.'
+            elif self.now == (key, False):
+                s = 'Доступно обновление этого образа. Пак Кеза сохранится.'
+            elif self.now[0] in largo.PACKS:
+                s = 'Сменится только образ Ларго. К прежней версии можно вернуться в любой момент.'
+            else:
+                s = '«Играть» установит пак Ларго и запустит Доту. Выбор Кеза сохранится.'
+        elif ready:
+            s = 'Стоит в игре. Надень на Кеза стандартные предметы.' if 'vpk' in v else 'Кез в стандартном образе.'
+        else:
+            s = '«Играть» поставит этот образ и запустит Доту.' if 'vpk' in v else '«Играть» уберёт пак Кеза и запустит Доту.'
+        self.status.setText(s)
+
+    def go(self, play):
+        remove_largo = not play and self.key in largo.PACKS and self.now == (self.key, True)
+        self.error = ''; self.refresh()          # Доту могли открыть после последней проверки
+        if self.busy or not self.play.isEnabled():
+            return
+        v = VERSIONS[self.key]
+        if remove_largo and self.now != (self.key, True):
+            return
+        if (self.now == (self.key, True) and not remove_largo) or (self.key == 'stock' and self.now[0] == 'foreign'):
+            return self.finished('', play)
+        self.lock('Ставлю…' if 'vpk' in v and not remove_largo else 'Убираю мод…')
+        self.loading = bool(NET and 'vpk' in v and not remove_largo)
+        threading.Thread(target=self.work, args=(v, remove_largo, play)).start()
+
+    def work(self, v, remove_largo, play):
+        error = ''
+        if self.loading:
+            error = self.download(f'{v["key"]}.vpk'); self.loading = False
+            if not error and not self.given and inst.running():
+                error = 'Образ скачан. Закрой Доту, чтобы его поставить.'
+        self.done.emit(error or apply(self.game, v, remove_largo), play)
+
+    def download(self, name):
+        try:
+            NET.fetch(name, self.progress.emit); return ''
+        except Exception as e:
+            return str(e) or type(e).__name__
+
+    def show_progress(self, done, size):
+        if self.busy:
+            self.status.setText('Проверяю и ставлю…' if done == size else f'Скачиваю… {done / 1e6:.0f} из {size / 1e6:.0f} МБ')
+
+    def look_online(self):
+        threading.Thread(target=lambda: (NET.check(), self.checked.emit(), self.clip_ready.emit('')), daemon=True).start()
+
+    def want_clip(self, key):
+        """Стойка докачивается в фоне, до этого герой стоит неподвижно."""
+        name = f'{key}.idle.zip'
+        if not NET or NET.have(name) or name not in NET.files or key in self.clips:
+            return
+
+        def job():
+            with NET.idle_lock:
+                ok = not self.download_quiet(name)
+            self.clips.discard(key)
+            if ok:
+                self.clip_ready.emit(key)
+        self.clips.add(key); threading.Thread(target=job, daemon=True).start()
+
+    def download_quiet(self, name):
+        try:
+            NET.fetch(name); return ''
+        except Exception as e:
+            return str(e) or type(e).__name__
+
+    def show_clip(self, key):
+        if key == self.key:
+            self.clip, self.step = idle(key), -1; self.breathe()
+        elif not key:
+            self.want_clip(self.key)         # пришёл список файлов
+
+    def outdated(self):
+        """Стоящий в игре образ, для которого вышла новая сборка."""
+        return next((k for k, fresh in self.states.values() if NET and k in VERSIONS and not fresh and f'{k}.vpk' in NET.files), None)
+
+    def title(self, key):
+        return VERSIONS[key]['name'] if key in largo.PACKS else next(x['name'] for x in SETS if any(v['key'] == key for v in x['versions']))
+
+    def take_news(self):
+        if self.busy:
+            return
+        if not NET.newer():
+            late = self.outdated()
+            return self.choose(late) if late else self.refresh()
+        self.lock('Скачиваю новый лаунчер…'); self.loading = True
+
+        def job():
+            try:
+                exe, error = NET.update_self(self.progress.emit), ''
+            except Exception as e:
+                exe, error = '', str(e) or type(e).__name__
+            self.loading = False; self.updated.emit(exe, error)
+        threading.Thread(target=job).start()
+
+    def relaunch(self, exe, error):
+        self.finished(error, False)
+        if not error:
+            online.restart(exe); self.close()
+
+    def open_video(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(VERSIONS[self.key]['video']))
+
+    def show_video(self):
+        name = f'{self.key}.mp4'
+        if self.busy:
+            return
+        if not NET or NET.have(name):
+            return self.open_video()
+        self.lock('Скачиваю ролик…'); self.loading = True
+
+        def job():
+            error = self.download(name); self.loading = False; self.video_ready.emit(error)
+        threading.Thread(target=job).start()
+
+    def lock(self, s):
+        self.busy = True
+        for w in (*self.sets, *self.rows.values(), self.only, self.play, self.video, self.news):
+            w.setEnabled(False)
+        self.status.setText(s)
+
+    def finished(self, error, play):
+        self.busy = False; self.error = error
+        for w in (*self.sets, *self.rows.values()):
+            w.setEnabled(True)
+        if play and not error:
+            args = ['-applaunch', '570']
+            if inst.language(self.game) == 'english' and (
+                    'vpk' in VERSIONS.get(installed(self.game)[0], {}) or installed_largo(self.game)[0] in largo.PACKS):
+                args += ['-language', 'dutch']   # английскому клиенту пак ложится в голландскую папку
+            if QProcess.startDetached(inst.steam(), args)[0]:
+                self.starting = True; QTimer.singleShot(60000, self.stop_waiting)
+            else:
+                self.error = 'Не получилось запустить Steam.'
+        self.refresh()
+
+    def stop_waiting(self):
+        self.starting = False; self.refresh()
+
+    def closeEvent(self, e):
+        if self.busy and not self.loading:
+            return e.ignore()                # не бросать копирование на середине
+        if NET:
+            NET.closed = True                # загрузку можно: она продолжится с того же места
+        e.accept()
+
+
+def main():
+    a = sys.argv[1:]; game = a[a.index('--game') + 1] if '--game' in a else None
+    app = QApplication(sys.argv[:1]); app.setApplicationName('kez-launcher'); app.setDesktopFileName('kez-launcher')
+    w = Launcher(game); w.show()
+    if '--selftest' in a:                    # проверка готового exe: снимок окна и выход
+        shot = a[a.index('--selftest') + 1]
+        QTimer.singleShot(4000, lambda: app.exit(0 if w.grab().save(shot) else 1))
+    sys.exit(app.exec())
+
+
+if __name__ == '__main__':
+    main()
