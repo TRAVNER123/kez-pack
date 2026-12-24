@@ -47,7 +47,7 @@ SETS = [
                         video=f'{ROOT}/largo/preview/largo.mp4')]),
     dict(name='Снежный йети', color='#3f9fd8', hero='beast',
          versions=[dict(key='yeti', name='Снежный йети', vpk=str(yeti.PACK),
-                        about='Примал бежит лавиной, топчет ледяные следы и швыряет глыбу льда. Надень на него набор The Abominable Snowbeast.',
+                        about='Примал бежит лавиной, топчет ледяные следы и швыряет глыбу льда.',
                         video=f'{ROOT}/yeti/preview/yeti.mp4')]),
 ]
 VERSIONS = {v['key']: v for s in SETS for v in s['versions']}
@@ -63,7 +63,7 @@ SKILLS = dict(
     beast=('Onslaught', 'Begin Onslaught', 'Trample', 'Uproar', 'Pulverize', 'Rock Throw',
            'Uproar: пусто', 'Uproar: копится', 'Uproar: предел'))
 NET = online.start(ROOT, VERSIONS, {k: m.NAME for m in OTHERS.values() for k in m.PACKS})
-switch = None                                # «Беру Кеза»: образ виден только в твоих матчах (zamer/switch.py)
+switch = None                                # образ Кеза виден только в твоих матчах (zamer/switch.py)
 if not NET and sys.platform.startswith('linux') and os.path.isfile(f'{ROOT}/zamer/switch.py'):
     sys.path.insert(0, f'{ROOT}/zamer')
     import switch
@@ -419,8 +419,6 @@ class Launcher(QWidget):
         self.strips = {k: QPixmap(f'{HERE}/img/{k}.skills.png') for k in VERSIONS}
         self.tiles = [SkillIcon(self) for _ in SKILLS['kez']]; self.skills = []; self.skill_spots = []; self.zoom = Zoom(self)
         self.status = QLabel(self); self.spot(self.status, 136, 586, 440, 48); self.status.setWordWrap(True)
-        self.take = QPushButton(self); self.take.setObjectName('take'); self.take.hide(); self.spot(self.take, 858, 498, 236, 66, True)
-        self.take.clicked.connect(self.take_kez)
         self.video = QPushButton('Ролик', self); self.only = QPushButton('Поставить', self); self.play = QPushButton('ИГРАТЬ', self)
         self.halt_b = QPushButton('Остановить', self); self.drop_b = QPushButton('Убрать', self); self.meter = Meter(self)
         self.halt_b.setToolTip('Скачанная часть останется, потом можно продолжить'); self.drop_b.setToolTip('Отменить загрузку и удалить скачанную часть')
@@ -514,10 +512,6 @@ class Launcher(QWidget):
             QPushButton#play {{ background: {c.name()}; border-color: {c.name()}; font-size: {px(20)}; font-weight: bold; }}
             QPushButton#play:hover {{ background: {hot}; }} QPushButton#play:focus {{ border-color: #f0ebe0; }}
             QPushButton#play:disabled {{ background: {off}; border-color: {off}; color: #a29d95; }}
-            QPushButton#take {{ color: #14120c; background: #f2c14e; border: {px(2)} solid #fff0c2; font-size: {px(22)}; font-weight: bold; }}
-            QPushButton#take:hover {{ background: #ffd36b; }}
-            QPushButton#take[on="true"] {{ color: #ffffff; background: #2f9e5b; border-color: #a5f0c4; font-size: {px(17)}; }}
-            QPushButton#take:disabled {{ background: #5d5034; border-color: #5d5034; color: #a29d95; }}
             QPushButton#news {{ color: #101217; background: #e2b45c; border-color: #e2b45c; font-weight: bold; }}
             QPushButton#news:hover {{ background: #f0c777; }} QPushButton#news:disabled {{ background: #6d5a35; border-color: #6d5a35; }}
             QToolTip {{ color: #f0ebe0; background: #1d2027; border: 1px solid #454b57; }}''')
@@ -674,7 +668,7 @@ class Launcher(QWidget):
         elif own(key):
             who = WHO[HEROES[key]]
             if ready:
-                s = 'Пак стоит в игре. Надень на Примала набор The Abominable Snowbeast.' if key == 'yeti' else f'Пак {who} установлен. Его можно убрать отдельно от Кеза.'
+                s = f'Пак {who} установлен. Его можно убрать отдельно от Кеза.'
             elif self.now == (key, False):
                 s = 'Доступно обновление этого образа. Остальные паки сохранятся.'
             elif self.now[0] in own(key).PACKS:
@@ -685,59 +679,17 @@ class Launcher(QWidget):
             s = 'Стоит в игре. Надень на Кеза стандартные предметы.' if 'vpk' in v else 'Кез в стандартном образе.'
         else:
             s = '«Играть» поставит этот образ и запустит Доту.' if 'vpk' in v else '«Играть» уберёт пак Кеза и запустит Доту.'
-        self.status.setText(self.refresh_take(found, running) or s)
+        self.status.setText(self.kez_hint(found, running) or s)
 
-    def refresh_take(self, found, running):
-        """Кнопка «БЕРУ КЕЗА». Возвращает подсказку для окна, если переключатель стоит или она нужнее обычной."""
-        v = VERSIONS[self.key]
-        show = bool(switch and HEROES[self.key] == 'kez' and 'vpk' in v)
-        self.take.setVisible(show)
-        if not show:
+    def kez_hint(self, found, running):
+        """Подсказка для Кеза, когда стоит переключатель: образ включается значком поверх игры (zamer/overlay.py)."""
+        if not (switch and HEROES[self.key] == 'kez' and 'vpk' in VERSIONS[self.key]):
             return ''
-        stands = found and switch.active(self.game); same = stands and self.now == (self.key, True)
-        lit = bool(same and switch.is_on(self.game))
-        self.take.setText('КЕЗ ВЗЯТ\nнажми, чтобы вернуть' if lit else 'БЕРУ КЕЗА')
-        self.take.setProperty('on', 'true' if lit else 'false'); self.take.style().unpolish(self.take); self.take.style().polish(self.take)
-        self.take.setEnabled(bool(found and (stands or not running and not self.starting and self.now[0] != 'foreign')))
-        self.take.setToolTip('Нажми до того, как выбираешь Кеза. Без нажатия Кез в игре обычный.')
-        if self.error or not stands or running and not same:
+        same = self.now == (self.key, True)
+        if self.error or not found or not switch.active(self.game) or running and not same:
             return ''
-        return ('Твой образ включён. После матча сам вернётся обычный Кез.' if lit else
-                'Сейчас в игре обычный Кез. Берёшь его сам? Нажми «БЕРУ КЕЗА» до пика.')
-
-    def take_kez(self):
-        self.error = ''; self.refresh()
-        if self.busy or not self.take.isEnabled():
-            return
-        v, game = VERSIONS[self.key], self.game
-        if switch.active(game) and self.now == (self.key, True):
-            try:
-                with contextlib.redirect_stdout(io.StringIO()):
-                    if switch.is_on(game):
-                        switch.valve(game)
-                    else:
-                        switch.kez(game, listen=False); self.listen()
-            except (SystemExit, Exception) as e:
-                self.error = str(e) or type(e).__name__
-            return self.refresh()
-        self.lock('Готовлю переключатель…')                  # первый раз: при закрытой Доте
-
-        def job():
-            error = apply(game, v)
-            if not error:
-                try:
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        switch.kez(game, listen=False)
-                    self.listen()
-                except (SystemExit, Exception) as e:
-                    error = str(e) or type(e).__name__
-            self.done.emit(error, False)
-        threading.Thread(target=job).start()
-
-    def listen(self):
-        """Отдельный процесс ждёт конца матча и возвращает обычного Кеза, даже если лаунчер закрыли."""
-        a = [f'{ROOT}/zamer/switch.py', 'wait'] + (['--game', self.given] if self.given else [])
-        QProcess.startDetached(sys.executable, a)
+        return ('Твой образ включён. После матча сам вернётся обычный Кез.' if same and switch.is_on(self.game) else
+                'Сейчас в игре обычный Кез. Свой образ включи значком в игре до пика.')
 
     def go(self, play):
         drop = not play and bool(own(self.key)) and self.now == (self.key, True)
@@ -883,7 +835,7 @@ class Launcher(QWidget):
     def lock(self, s, load=''):
         """Закрывает кнопки на время работы. load: какой файл качается, его загрузку можно остановить."""
         self.busy = True; self.loading = bool(load) and not NET.have(load); self.halt = online.Halt()
-        for w in (*self.sets, *self.rows.values(), self.only, self.play, self.video, self.news, self.take):
+        for w in (*self.sets, *self.rows.values(), self.only, self.play, self.video, self.news):
             w.setEnabled(False)
         for w in (self.halt_b, self.drop_b):
             w.setVisible(self.loading); w.setEnabled(True)
