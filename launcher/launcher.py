@@ -46,6 +46,11 @@ SETS = [
 ]
 VERSIONS = {v['key']: v for s in SETS for v in s['versions']}
 HEROES = {v['key']: s.get('hero', 'kez') for s in SETS for v in s['versions']}
+# Названия иконок в том же порядке, что SKILLS в shots.py
+SKILLS = dict(
+    kez=('Echo Slash', 'Grappling Claw', 'Kazurai Katana', 'Raptor Dance', 'Switch Discipline',
+         'Falcon Rush', 'Talon Toss', 'Shodo Sai', "Raven's Veil", 'Switch Discipline', 'Switch Discipline'),
+    largo=('Цепкий язык', 'Топот', 'Квакающий гений', 'На бис', 'Рапсодия', 'Бой', 'Лечение', 'Скорость'))
 NET = online.start(ROOT, VERSIONS, largo.PACKS)
 if NET:                                      # паки, стойки и ролики скачиваются по требованию
     for k, v in VERSIONS.items():
@@ -153,7 +158,7 @@ def apply(game, pack, remove_largo=False):
 
 
 W, H = 1120, 660                             # размер окна; при увеличении всё растёт пропорционально высоте или ширине
-FACE = QRectF(950, 80, 440, 440)            # голова на картинке 1760x1040
+FACE = QRectF(946, 77, 370, 370)            # голова на картинке 1760x1040
 LARGO_FACE = QRectF(1072, 84, 372, 372)
 LIVE, FPS = QRectF(820, 0, 940, 1040), 30    # где на картинке двигается герой; то же, что в shots.py
 INK, DIM, DARK = QColor('#f0ebe0'), QColor('#b3b7c0'), QColor('#101217')
@@ -238,13 +243,31 @@ class VersionRow(Pick):
         self.frame(q, r, 9)
 
 
+def skill_layout(key):
+    """Где на странице образа иконки: ([(номер, x, y, сторона)], [(заголовок, x, y)], подписывать ли)."""
+    if HEROES[key] == 'largo':
+        return [(i, 135 + i * 51 + (10 if i >= 5 else 0), 512, 44) for i in range(8)], [('Способности', 136, 480), ('Песни', 401, 480)], False
+    if key in ('yata', 'yata_old'):          # под строками версий места на один ряд, смена оружия посередине
+        return [(i, 136 + i * 43 + (i > 3) * 10 + (i > 4) * 10, 512, 40) for i in range(9)], [('Катана', 136, 480), ('Саи', 371, 480)], False
+    return [(n, 136 + i * 85, y, 70) for y, row in ((294, (0, 1, 2, 3, 9)), (436, (5, 6, 7, 8, 10))) for i, n in enumerate(row)], \
+        [('Катана', 136, 264), ('Саи', 136, 406)], True
+
+
 class SkillIcon(QWidget):
-    """Миниатюра из пака с названием способности при наведении."""
-    def __init__(self, parent, image, name):
+    """Миниатюра из пака; при наведении рядом показывается крупная."""
+    def __init__(self, parent):
         super().__init__(parent)
-        self.image = image
-        self.setToolTip(name)
-        self.setAccessibleName(name)
+        self.image, self.name = QPixmap(), ''
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def show_skill(self, image, name):
+        self.image, self.name = image, name; self.setAccessibleName(name); self.update()
+
+    def enterEvent(self, e):
+        self.window().zoom.open(self)
+
+    def leaveEvent(self, e):
+        self.window().zoom.hide()
 
     def paintEvent(self, _):
         q, r = smooth(self)
@@ -254,8 +277,47 @@ class SkillIcon(QWidget):
         q.setClipPath(path)
         q.drawPixmap(r, self.image, QRectF(self.image.rect()))
         q.setClipping(False)
-        q.setPen(QPen(QColor(246, 219, 167, 108), 1))
+        q.setPen(QPen(QColor(246, 219, 167, 230 if self.underMouse() else 108), 1.5 if self.underMouse() else 1))
         q.drawPath(path)
+
+
+class Zoom(QWidget):
+    """Иконка способности в полном размере и её название."""
+    DX, DY = 152, 182
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.image, self.name = QPixmap(), ''
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents); self.hide()
+
+    def open(self, tile):
+        k = self.window().k; g = tile.geometry(); self.image, self.name = tile.image, tile.name
+        x = max(108 * k, g.center().x() - self.DX * k / 2)
+        self.setGeometry(round(x), round(g.top() - (self.DY + 8) * k), round(self.DX * k), round(self.DY * k))
+        self.raise_(); self.show(); self.update()
+
+    def paintEvent(self, _):
+        q, r = smooth(self); r = r.adjusted(1, 1, -1, -1)
+        q.setPen(QPen(QColor(246, 219, 167, 120), 1)); q.setBrush(QColor(20, 22, 28, 250)); q.drawRoundedRect(r, 11, 11)
+        im = QRectF(r.center().x() - 64, r.y() + 11, 128, 128); p = QPainterPath(); p.addRoundedRect(im, 8, 8)
+        q.save(); q.setClipPath(p); q.drawPixmap(im, self.image, QRectF(self.image.rect())); q.restore()
+        text(q, QRectF(r.x(), im.bottom(), r.width(), r.bottom() - im.bottom()), self.name, 14, INK, True, Qt.AlignmentFlag.AlignCenter)
+
+
+class Meter(QWidget):
+    """Полоска загрузки."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.part = 0.0; self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents); self.hide()
+
+    def put(self, done, size):
+        self.part = done / size if size else 0.0; self.update()
+
+    def paintEvent(self, _):
+        q, r = smooth(self); h = r.height(); q.setPen(Qt.PenStyle.NoPen)
+        q.setBrush(QColor(255, 255, 255, 34)); q.drawRoundedRect(r, h / 2, h / 2)
+        q.setBrush(QColor(self.window().accent).lighter(115)); q.setOpacity(1 if self.window().loading else .55)
+        q.drawRoundedRect(QRectF(0, 0, max(h, r.width() * self.part), h), h / 2, h / 2)
 
 
 class WindowButton(QAbstractButton):
@@ -290,7 +352,7 @@ class Launcher(QWidget):
     def __init__(self, game=None):
         super().__init__()
         self.given, self.game = game, game
-        self.busy = self.starting = self.loading = False; self.error = ''; self.clips = set()
+        self.busy = self.starting = self.loading = False; self.halt = online.Halt(); self.error = ''; self.clips = set()
         self.setWindowTitle('Dota 2 · Кез и Ларго'); self.setWindowIcon(QIcon(f'{HERE}/img/kez-launcher.png')); self.k = 1.0
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint); self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMinimumSize(W, H); self.resize(W, H); self.spots = []; self.grab_at = None
@@ -313,15 +375,14 @@ class Launcher(QWidget):
                     step = 84 if len(x['versions']) > 2 else 104
                     self.spot(row, 136, y + j * step, 410, step - (8 if step < 104 else 10)); gv.addButton(row); self.rows[v['key']] = row
                     row.clicked.connect(lambda _, k=v['key']: self.choose(k))
-        self.skills = []
-        self.strips = {k: QPixmap(f'{HERE}/img/{k}.skills.png') for k in largo.PACKS}
-        for i, name in enumerate(('Цепкий язык', 'Топот', 'Квакающий гений', 'На бис', 'Рапсодия',
-                                  'Бой', 'Лечение', 'Скорость')):
-            tile = SkillIcon(self, QPixmap(), name)
-            self.spot(tile, 135 + i * 51 + (10 if i >= 5 else 0), 512, 44, 44)
-            self.skills.append(tile)
+        self.strips = {k: QPixmap(f'{HERE}/img/{k}.skills.png') for k in VERSIONS}
+        self.tiles = [SkillIcon(self) for _ in SKILLS['kez']]; self.skills = []; self.skill_spots = []; self.zoom = Zoom(self)
         self.status = QLabel(self); self.spot(self.status, 136, 586, 440, 48); self.status.setWordWrap(True)
         self.video = QPushButton('Ролик', self); self.only = QPushButton('Поставить', self); self.play = QPushButton('ИГРАТЬ', self)
+        self.halt_b = QPushButton('Остановить', self); self.drop_b = QPushButton('Убрать', self); self.meter = Meter(self)
+        self.halt_b.setToolTip('Скачанная часть останется, потом можно продолжить'); self.drop_b.setToolTip('Отменить загрузку и удалить скачанную часть')
+        self.halt_b.hide(); self.drop_b.hide(); self.halt_b.clicked.connect(lambda: self.stop_load(False)); self.drop_b.clicked.connect(lambda: self.stop_load(True))
+        self.spot(self.drop_b, 590, 588, 100, 44, True); self.spot(self.halt_b, 702, 588, 142, 44, True); self.spot(self.meter, 136, 632, 430, 6)
         self.play.setObjectName('play'); self.play.setDefault(True)
         self.spot(self.video, 590, 588, 100, 44, True); self.spot(self.only, 702, 588, 142, 44, True); self.spot(self.play, 858, 578, 236, 60, True)
         self.bar = [WindowButton(self, *a) for a in (('min', 'Свернуть'), ('max', 'Развернуть'), ('close', 'Закрыть'))]
@@ -361,6 +422,9 @@ class Launcher(QWidget):
         for w, x, y, dx, dy, right in self.spots:
             x += ex if right else 0; y += ey if y > H / 2 + 200 else 0      # нижний ряд держится нижнего края
             w.setGeometry(round(x * k), round(y * k), round(dx * k), round(dy * k))
+        for w, (_, x, y, d) in zip(self.skills, self.skill_spots):
+            w.setGeometry(round(x * k), round(y * k), round(d * k), round(d * k))
+        self.zoom.hide()
         self.style(self.accent); self.update()
 
     @property
@@ -424,18 +488,19 @@ class Launcher(QWidget):
             self.rows[key].setChecked(True)
         for k, row in self.rows.items():
             row.setVisible(any(v['key'] == k for v in self.set['versions']))
-        for i, tile in enumerate(self.skills):
-            if key in self.strips:
-                tile.image = self.strips[key].copy(i * 128, 0, 128, 128)
-                tile.update()
-            tile.setVisible(key in self.strips)
+        strip = self.strips[key]; self.skill_spots, self.heads, self.named = skill_layout(key) if not strip.isNull() else ([], [], False)
+        self.skills = self.tiles[:len(self.skill_spots)]
+        for tile, (n, *_) in zip(self.skills, self.skill_spots):
+            tile.show_skill(strip.copy(n * 128, 0, 128, 128), SKILLS[HEROES[key]][n])
+        for tile in self.tiles:
+            tile.setVisible(tile in self.skills)
         if key != self.key:
             self.before_key = self.key
             self.before, self.art, self.key = self.art, art(key), key
             self.live_before, self.clip, self.step = self.live, idle(key), -1; self.live = None; self.breathe()
             self.want_clip(key); self.fade.stop()
             self.fade.start() if animate else self.blend(1.0)
-        self.style(self.accent); self.update(); self.refresh()
+        self.arrange(); self.refresh()
 
     def breathe(self):
         """Следующий кадр стойки по часам, поэтому темп верный и при пропуске кадров."""
@@ -494,10 +559,11 @@ class Launcher(QWidget):
         f = QFont(q.font()); f.setFamilies(['Noto Serif', 'DejaVu Serif', 'Georgia', 'serif']); f.setPixelSize(40); f.setBold(True); q.save(); q.setFont(f); q.setPen(INK)
         top = QRect(136, 78, 430, 110); box = q.boundingRect(top, Qt.TextFlag.TextWordWrap, info['name']); q.drawText(top, Qt.TextFlag.TextWordWrap, info['name']); q.restore()
         text(q, QRectF(136, box.bottom() + 12, 410, 65), info['about'], 15, DIM, False, Qt.TextFlag.TextWordWrap)
-        if is_largo:
-            text(q, QRectF(136, 480, 230, 24), 'Способности', 15, INK, True)
-            text(q, QRectF(401, 480, 150, 24), 'Песни', 15, INK, True)
-        elif len(self.set['versions']) > 1:
+        for s, x, y in self.heads:
+            text(q, QRectF(x, y, 230, 24), s, 15, INK, True)
+        for tile, (_, x, y, d) in zip(self.skills, self.skill_spots) if self.named else ():
+            text(q, QRectF(x, y + d + 4, 80, 32), tile.name, 12, DIM, False, Qt.TextFlag.TextWordWrap)
+        if not is_largo and len(self.set['versions']) > 1:
             text(q, QRectF(136, 236, 300, 24), 'Выбери версию', 14, c.lighter(120), True)
 
     def refresh(self):
@@ -525,11 +591,15 @@ class Launcher(QWidget):
         self.video.setVisible(os.path.isfile(v.get('video', '')) or bool(NET and 'video' in v and NET.available(f'{key}.mp4'))); self.video.setEnabled(True)
         absent = bool(NET and 'vpk' in v and not NET.available(f'{key}.vpk'))
         load = NET.size(f'{key}.vpk') if NET and 'vpk' in v else 0
+        part = NET.partial(f'{key}.vpk') if load and not ready else 0
+        self.halt_b.hide(); self.only.show(); self.drop_b.setVisible(bool(part)); self.drop_b.setEnabled(True); self.meter.setVisible(bool(part))
+        if part:                             # на месте «Ролика» пока «Убрать»
+            self.video.hide(); self.meter.put(part, NET.files[f'{key}.vpk']['size'])
         late = self.outdated()
         self.news.setVisible(bool(NET and (NET.newer() or late))); self.news.setEnabled(True)
         self.news.setText('Доступно обновление лаунчера' if NET and NET.newer() else f'Доступно обновление: {self.title(late)}' if late else '')
         can_remove = key in largo.PACKS and ready
-        self.only.setText('Убрать пак' if can_remove else 'Убрать мод' if key == 'stock' else 'Обновить' if self.now == (key, False) else 'Поставить')
+        self.only.setText('Убрать пак' if can_remove else 'Убрать мод' if key == 'stock' else 'Продолжить' if part else 'Обновить' if self.now == (key, False) else 'Поставить')
         free = bool(found and not running and not self.starting)
         conflict = self.now[0] == 'foreign'
         self.only.setEnabled(free and (not ready or can_remove) and not conflict and (not absent or can_remove))
@@ -546,6 +616,8 @@ class Launcher(QWidget):
             s = 'На месте пака лежит чужой мод. Я его не трогаю.'
         elif absent and not ready:
             s = 'Этого образа пока нет на GitHub.' if NET.reached else 'Нет связи с GitHub. Проверь интернет.'
+        elif part:
+            s = f'Загрузка остановлена: скачано {part / 1e6:.0f} из {NET.files[f"{key}.vpk"]["size"] / 1e6:.0f} МБ.'
         elif load and not ready:
             s = f'Доступно обновление этого образа, {load} МБ.' if self.now == (key, False) else f'«Играть» скачает образ, {load} МБ, поставит его и запустит Доту.'
         elif key in largo.PACKS:
@@ -573,26 +645,43 @@ class Launcher(QWidget):
             return
         if (self.now == (self.key, True) and not remove_largo) or (self.key == 'stock' and self.now[0] == 'foreign'):
             return self.finished('', play)
-        self.lock('Ставлю…' if 'vpk' in v and not remove_largo else 'Убираю мод…')
-        self.loading = bool(NET and 'vpk' in v and not remove_largo)
+        pack = 'vpk' in v and not remove_largo
+        self.lock('Ставлю…' if pack else 'Убираю мод…', f'{self.key}.vpk' if NET and pack else '')
         threading.Thread(target=self.work, args=(v, remove_largo, play)).start()
 
     def work(self, v, remove_largo, play):
         error = ''
         if self.loading:
-            error = self.download(f'{v["key"]}.vpk'); self.loading = False
+            name = f'{v["key"]}.vpk'; error = self.download(name); self.loading = False
+            if self.halt.on:                 # остановленное не ставим и Доту не запускаем
+                return self.done.emit(self.halted(name, ''), False)
             if not error and not self.given and inst.running():
                 error = 'Образ скачан. Закрой Доту, чтобы его поставить.'
         self.done.emit(error or apply(self.game, v, remove_largo), play)
 
     def download(self, name):
         try:
-            NET.fetch(name, self.progress.emit); return ''
+            NET.fetch(name, self.progress.emit, self.halt); return ''
         except Exception as e:
             return str(e) or type(e).__name__
 
-    def show_progress(self, done, size):
+    def halted(self, name, kept):
+        """Загрузку остановили: убрать скачанное, если просили. Возвращает текст для окна."""
+        if self.halt.drop:
+            NET.drop(name); return 'Загрузка убрана, скачанное удалено.'
+        return kept
+
+    def stop_load(self, drop):
         if self.busy:
+            if self.loading:
+                self.halt_b.setEnabled(False); self.drop_b.setEnabled(False)
+                self.status.setText('Убираю загрузку…' if drop else 'Останавливаю…'); self.halt.stop(drop)
+        elif drop:
+            NET.drop(f'{self.key}.vpk'); self.error = 'Загрузка убрана, скачанное удалено.'; self.refresh()
+
+    def show_progress(self, done, size):
+        if self.busy and not self.halt.on:
+            self.meter.put(done, size); self.halt_b.setEnabled(done < size); self.drop_b.setEnabled(done < size)
             self.status.setText('Проверяю и ставлю…' if done == size else f'Скачиваю… {done / 1e6:.0f} из {size / 1e6:.0f} МБ')
 
     def look_online(self):
@@ -637,13 +726,15 @@ class Launcher(QWidget):
         if not NET.newer():
             late = self.outdated()
             return self.choose(late) if late else self.refresh()
-        self.lock('Скачиваю новый лаунчер…'); self.loading = True
+        self.lock('Скачиваю новый лаунчер…', 'KezLauncher.exe')
 
         def job():
             try:
-                exe, error = NET.update_self(self.progress.emit), ''
+                exe, error = NET.update_self(self.progress.emit, halt=self.halt), ''
             except Exception as e:
                 exe, error = '', str(e) or type(e).__name__
+                if self.halt.on:
+                    error = self.halted('KezLauncher.exe', 'Загрузка остановлена. Кнопка обновления её продолжит.')
             self.loading = False; self.updated.emit(exe, error)
         threading.Thread(target=job).start()
 
@@ -661,16 +752,25 @@ class Launcher(QWidget):
             return
         if not NET or NET.have(name):
             return self.open_video()
-        self.lock('Скачиваю ролик…'); self.loading = True
+        self.lock('Скачиваю ролик…', name)
 
         def job():
-            error = self.download(name); self.loading = False; self.video_ready.emit(error)
+            error = self.download(name); self.loading = False
+            if self.halt.on:
+                error = self.halted(name, 'Загрузка остановлена. Кнопка «Ролик» её продолжит.')
+            self.video_ready.emit(error)
         threading.Thread(target=job).start()
 
-    def lock(self, s):
-        self.busy = True
+    def lock(self, s, load=''):
+        """Закрывает кнопки на время работы. load: какой файл качается, его загрузку можно остановить."""
+        self.busy = True; self.loading = bool(load) and not NET.have(load); self.halt = online.Halt()
         for w in (*self.sets, *self.rows.values(), self.only, self.play, self.video, self.news):
             w.setEnabled(False)
+        for w in (self.halt_b, self.drop_b):
+            w.setVisible(self.loading); w.setEnabled(True)
+        self.meter.setVisible(self.loading)
+        if self.loading:
+            self.only.hide(); self.video.hide(); self.meter.put(NET.partial(load), NET.files.get(load, {}).get('size', 0))
         self.status.setText(s)
 
     def finished(self, error, play):

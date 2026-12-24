@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 T = tempfile.TemporaryDirectory(ignore_cleanup_errors=True); t = Path(T.name); web = t / 'web'; (web / 'packs').mkdir(parents=True); (web / 'launcher').mkdir()
 shots = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 if shots: shots.mkdir(parents=True, exist_ok=True)
-cut, seen = set(), []                        # какие файлы оборвать на середине; что запрашивали
+cut, slow, seen = set(), set(), []           # какие файлы оборвать на середине, какие отдать до половины и замолчать; что запрашивали
 
 
 class Web(http.server.BaseHTTPRequestHandler):
@@ -20,9 +20,12 @@ class Web(http.server.BaseHTTPRequestHandler):
         self.send_response(206 if r else 200); self.send_header('Content-Length', str(len(b) - a)); self.end_headers()
         if p.name in cut:
             cut.discard(p.name); self.wfile.write(b[a:a + (len(b) - a) // 2]); self.wfile.flush(); self.connection.close(); return
+        if p.name in slow:
+            self.wfile.write(b[a:a + (len(b) - a) // 2]); self.wfile.flush(); hold.wait(25); return
         self.wfile.write(b[a:])
 
 
+hold = threading.Event()
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Web); threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ.update(KEZ_ONLINE=f'http://127.0.0.1:{srv.server_port}', KEZ_DATA=str(t / 'data'))
 import launcher as L, online, publish
@@ -102,6 +105,32 @@ src['yata.vpk'] = pack('yata', 3); release(src); click(w, 'arcana', w.only)
 check('аркана поверх', w.now == ('arcana', True)); look(w); src['yata.vpk'] = pack('yata', 4); release(src); click(w, 'yata', w.only)
 check('список устарел прямо перед загрузкой', w.now == ('yata', True) and dst.read_bytes() == src['yata.vpk'].read_bytes())
 opened = []; w.open_video = lambda: opened.append(w.key); w.choose('yata_old'); w.video.click(); wait(lambda: not w.busy); check('ролик скачан и открыт', opened == ['yata_old'] and L.NET.have('yata_old.mp4'))
+
+
+def begin(w, k, b, name):
+    """Начать загрузку, которая зависнет на половине, как при плохой связи."""
+    w.choose(k); hold.clear(); slow.add(json.loads((web / 'packs/catalog.json').read_text())['files'][name]['name']); b.click()
+    return wait(lambda: L.NET.partial(name) > 0 and 'Скачиваю' in w.status.text() and w.meter.part > 0, 5)
+
+
+def press(w, b):
+    a = time.time(); b.click(); wait(lambda: not w.busy); hold.set(); slow.clear(); return time.time() - a < 3
+
+
+ran.clear(); src['sifu.vpk'] = pack('sifu', 9); release(src); look(w); before = big.read_bytes(); part = lambda: list(L.NET.path('sifu.vpk').parent.glob('*.part'))
+check('во время загрузки видны «Остановить» и «Убрать»', begin(w, 'sifu', w.play, 'sifu.vpk') and w.halt_b.isVisible() and w.drop_b.isVisible() and w.meter.isVisible() and not w.only.isVisible() and not w.video.isVisible()); snap(w, 'loading')
+check('«Остановить» срабатывает сразу, Дота не запущена', press(w, w.halt_b) and not ran and big.read_bytes() == before and part())
+check('после остановки: «Продолжить» и «Убрать»', w.only.text() == 'Продолжить' and w.only.isEnabled() and w.drop_b.isVisible() and w.meter.isVisible() and not w.halt_b.isVisible() and 'остановлена' in w.status.text()); snap(w, 'stopped')
+w.choose('stock'); check('у других образов полоски нет', not w.meter.isVisible() and not w.drop_b.isVisible())
+seen.clear(); click(w, 'sifu', w.only); check('«Продолжить» качает с того же места', any(r for n, r in seen if n.startswith('sifu-')) and w.now == ('sifu', True) and big.read_bytes() == src['sifu.vpk'].read_bytes() and not w.meter.isVisible())
+src['sifu.vpk'] = pack('sifu', 10); release(src); look(w); before = big.read_bytes()
+check('«Убрать» во время загрузки удаляет скачанное', begin(w, 'sifu', w.only, 'sifu.vpk') and press(w, w.drop_b) and not part() and 'убрана' in w.status.text() and w.only.text() == 'Обновить' and big.read_bytes() == before and not w.drop_b.isVisible())
+begin(w, 'sifu', w.only, 'sifu.vpk'); press(w, w.halt_b); had = part(); w.drop_b.click()
+check('«Убрать» после остановки', had and not part() and not w.drop_b.isVisible() and w.only.text() == 'Обновить')
+click(w, 'sifu', w.only); check('после отмены ставится заново', w.now == ('sifu', True) and big.read_bytes() == src['sifu.vpk'].read_bytes())
+src['yata_old.mp4'] = pack('arcana', 77); release(src); look(w); opened.clear()
+check('ролик тоже останавливается', begin(w, 'yata_old', w.video, 'yata_old.mp4') and press(w, w.halt_b) and not opened and w.video.isVisible() and 'Ролик' in w.status.text())
+w.video.click(); wait(lambda: not w.busy); check('и докачивается', opened == ['yata_old'])
 
 exe = t / 'Kez.exe'; exe.write_bytes(b'old'); fresh = os.urandom(900000); (web / 'launcher/KezLauncher.exe').write_bytes(fresh); started = []
 (web / 'launcher/launcher.json').write_text(json.dumps(dict(version=7, sha256=online.hashlib.sha256(fresh).hexdigest(), size=len(fresh)))); look(w)

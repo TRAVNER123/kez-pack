@@ -4,7 +4,7 @@
   packs     catalog.json и сами файлы: <ключ>.vpk, <ключ>.idle.zip, <ключ>.mp4. Выкладывает launcher/publish.py
   launcher  KezLauncher.exe и launcher.json с номером сборки. Выкладывает GitHub Actions
 Скачанное лежит в %LOCALAPPDATA%/KezLauncher, рядом с каждым файлом его контрольная сумма."""
-import hashlib, http.client, json, os, shutil, ssl, subprocess, sys, threading, time, urllib.error, urllib.request
+import hashlib, http.client, json, os, shutil, socket, ssl, subprocess, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 KEEP = 65536 * 4
@@ -16,6 +16,23 @@ class NetError(Exception):
 
 class Gone(NetError):
     """Файла по ссылке уже нет: паки успели обновиться."""
+
+
+class Stopped(NetError):
+    """Загрузку остановил человек."""
+
+
+class Halt:
+    """Кнопка «Остановить» для одной загрузки. drop: заодно удалить скачанную часть."""
+    def __init__(self):
+        self.on = self.drop = False; self.reply = None
+
+    def stop(self, drop=False):
+        self.on, self.drop = True, drop
+        try:                                 # чтение могло зависнуть на плохой связи, обрываем его сразу
+            self.reply.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError):
+            pass                             # тогда загрузка остановится на ближайшем куске
 
 
 def tls():
@@ -89,6 +106,27 @@ class Net:
         row = self.files.get(name)
         return bool(self.saved(name)) and (not row or self.saved(name) == row['sha256'])
 
+    def parts(self, name):
+        p = self.path(name); return p.parent.glob(f'{p.name}.*.part')
+
+    def partial(self, name):
+        """Сколько байт недокачанного файла уже лежит на диске."""
+        row = self.files.get(name)
+        if not row or self.have(name):
+            return 0
+        try:
+            return min(Path(f'{self.path(name)}.{row["sha256"][:8]}.part').stat().st_size, row['size'])
+        except OSError:
+            return 0
+
+    def drop(self, name):
+        """Удаляет недокачанное. Готовые файлы не трогает."""
+        for p in self.parts(name):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
     def size(self, name):
         """Сколько мегабайт придётся скачать."""
         return 0 if self.have(name) or name not in self.files else max(1, round(self.files[name]['size'] / 1e6))
@@ -107,7 +145,7 @@ class Net:
                 return k, False
         return next(((k, k not in packs) for k in KEYS if self.saved(f'{k}.vpk') == digest), None)
 
-    def fetch(self, name, progress=lambda done, size: None):
+    def fetch(self, name, progress=lambda done, size: None, halt=None):
         """Скачивает файл, если свежего ещё нет, и возвращает путь к нему."""
         for last in (False, True):
             if self.have(name):
@@ -116,7 +154,7 @@ class Net:
             if not row:
                 raise NetError('Этого образа пока нет на GitHub.' if self.reached else 'Нет связи с GitHub. Проверь интернет.')
             try:
-                p = self.path(name); part = self.load(f'{self.base}/packs/{row["name"]}', row, p, progress)
+                p = self.path(name); part = self.load(f'{self.base}/packs/{row["name"]}', row, p, progress, halt)
                 Path(f'{p}.sha256').unlink(missing_ok=True); os.replace(part, p)
                 Path(f'{p}.sha256').write_text(f'{row["sha256"]}  {p.name}\n'); return p
             except Gone:
@@ -126,32 +164,38 @@ class Net:
             except OSError as e:
                 raise NetError(f'Не удалось сохранить файл: {e.strerror or e}')
 
-    def load(self, url, row, path, progress):
+    def load(self, url, row, path, progress, halt=None):
         """Качает с продолжением после обрыва, сверяет сумму и возвращает временный файл."""
+        halt = halt or Halt(); told = 0
+
+        def look():
+            if self.closed or halt.on:
+                raise Stopped('Загрузка остановлена.')
         path.parent.mkdir(parents=True, exist_ok=True); part = Path(f'{path}.{row["sha256"][:8]}.part'); size = row['size']
         for old in path.parent.glob(f'{path.name}.*.part'):
             if old != part:
                 old.unlink(missing_ok=True)
         fails = 0; broken = False
         while fails < 6:
-            done = start = part.stat().st_size if part.exists() else 0
+            look(); done = start = part.stat().st_size if part.exists() else 0
             if done < size:
                 try:
                     with self.open(url, start) as r:
+                        halt.reply = r
                         if start and r.status != 206:
                             done = start = 0
                         with open(part, 'ab' if start else 'wb') as f:
                             while done <= size:
-                                if self.closed:
-                                    raise NetError('Загрузка остановлена.')
-                                b = r.read(KEEP)
+                                look(); b = r.read1(KEEP); look()
                                 if not b:
                                     break
                                 try:
                                     f.write(b)
                                 except OSError:
                                     raise NetError('Не хватает места на диске.')
-                                done += len(b); progress(min(done, size), size)
+                                done += len(b)
+                                if done >= size or time.monotonic() - told > .1:
+                                    told = time.monotonic(); progress(min(done, size), size)
                 except urllib.error.HTTPError as e:
                     if e.code == 404:
                         raise Gone('Файл на GitHub сменился. Попробуй ещё раз через минуту.')
@@ -161,23 +205,22 @@ class Net:
                     pass
             if done >= size:
                 if done == size and sha256(part) == row['sha256']:
-                    return part
+                    look(); return part
                 part.unlink(missing_ok=True); broken = True
             fails = 0 if start < done < size else fails + 1   # пока файл растёт, попытки не кончаются
             for _ in range(min(2 ** fails, 10) * 10):
-                if self.closed:
-                    raise NetError('Загрузка остановлена.')
+                look()
                 time.sleep(.1 * PAUSE)
         raise NetError('Файл скачался с ошибкой. Попробуй позже.' if broken else 'Связь с GitHub пропала. Нажми ещё раз, загрузка продолжится.')
 
     def newer(self):
         return self.launcher.get('version', 0) > self.version
 
-    def update_self(self, progress, exe=None):
+    def update_self(self, progress, exe=None, halt=None):
         """Ставит новый exe на место работающего. Windows не даёт его удалить, но даёт переименовать."""
         exe = exe or sys.executable; row = self.launcher
         try:
-            new = self.load(f'{self.base}/launcher/{row["name"]}', row, self.data / 'media' / 'KezLauncher.exe', progress)
+            new = self.load(f'{self.base}/launcher/{row["name"]}', row, self.data / 'media' / 'KezLauncher.exe', progress, halt)
             os.replace(exe, exe + '.old')
             try:
                 shutil.copyfile(new, exe)
