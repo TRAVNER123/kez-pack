@@ -4,7 +4,7 @@
   packs     catalog.json и сами файлы: <ключ>.vpk, <ключ>.idle.zip, <ключ>.mp4. Выкладывает launcher/publish.py
   launcher  KezLauncher.exe и launcher.json с номером сборки. Выкладывает GitHub Actions
 Скачанное лежит в %LOCALAPPDATA%/KezLauncher, рядом с каждым файлом его контрольная сумма."""
-import hashlib, http.client, json, os, shutil, socket, ssl, subprocess, sys, threading, time, urllib.error, urllib.request
+import hashlib, http.client, json, os, select, shutil, ssl, subprocess, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 KEEP = 65536 * 4
@@ -25,14 +25,19 @@ class Stopped(NetError):
 class Halt:
     """Кнопка «Остановить» для одной загрузки. drop: заодно удалить скачанную часть."""
     def __init__(self):
-        self.on = self.drop = False; self.reply = None
+        self.on = self.drop = False
 
     def stop(self, drop=False):
-        self.on, self.drop = True, drop
-        try:                                 # чтение могло зависнуть на плохой связи, обрываем его сразу
-            self.reply.fp.raw._sock.shutdown(socket.SHUT_RDWR)
-        except (AttributeError, OSError):
-            pass                             # тогда загрузка остановится на ближайшем куске
+        self.drop, self.on = drop, True
+
+
+def arrive(reply, look, limit=30):
+    """Ждёт следующий кусок, часто вызывая look: само чтение на зависшей связи в Windows не прервать."""
+    sock = getattr(getattr(reply.fp, 'raw', None), '_sock', None); end = time.monotonic() + limit
+    while sock and not (hasattr(sock, 'pending') and sock.pending()) and not select.select([sock], [], [], .2)[0]:
+        look()
+        if time.monotonic() > end:
+            raise TimeoutError
 
 
 def tls():
@@ -181,12 +186,14 @@ class Net:
             if done < size:
                 try:
                     with self.open(url, start) as r:
-                        halt.reply = r
                         if start and r.status != 206:
                             done = start = 0
                         with open(part, 'ab' if start else 'wb') as f:
                             while done <= size:
-                                look(); b = r.read1(KEEP); look()
+                                look()
+                                if done > start:     # первый кусок мог прийти вместе с заголовками
+                                    arrive(r, look)
+                                b = r.read1(KEEP); look()
                                 if not b:
                                     break
                                 try:
