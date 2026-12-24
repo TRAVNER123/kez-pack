@@ -11,5 +11,5 @@ HIDDEN = ('argparse', 'ctypes.wintypes', 'hashlib', 'importlib.util', 'shutil', 
 os.chdir(R)
 PyInstaller.__main__.run([
     'launcher/launcher.py', '--name=KezLauncher', '--onefile', '--windowed', '--noconfirm', '--clean', '--noupx',
-    '--icon=launcher/img/kez-launcher.png', '--paths=launcher', '--specpath=work', '--workpath=work/pyinstaller',
+    f'--icon={R / "launcher/img/kez-launcher.png"}', '--paths=launcher', '--specpath=work', '--workpath=work/pyinstaller',
     *(f'--add-data={R / p}{os.pathsep}{Path(p).parent.as_posix()}' for p in DATA), *(f'--hidden-import={m}' for m in HIDDEN)])
